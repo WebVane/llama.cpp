@@ -13,11 +13,15 @@ export enum ServerRole {
  * Used as the `value` field in the status object from /models endpoint
  */
 export enum ServerModelStatus {
+	DOWNLOAD_FAILED = 'download_failed',
+	DOWNLOAD_FINISHED = 'download_finished',
 	/** Transient placeholder row: a download child just finished, the row goes away on the next reload */
 	DOWNLOADED = 'downloaded',
 	/** Transient placeholder row: a Hugging Face download is running under the name as requested */
 	DOWNLOADING = 'downloading',
 	FAILED = 'failed',
+	/** A download that never finished: listed by the server without an instance, resumable. */
+	INCOMPLETE = 'incomplete',
 	LOADED = 'loaded',
 	LOADING = 'loading',
 	SLEEPING = 'sleeping',

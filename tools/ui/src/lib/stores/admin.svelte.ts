@@ -60,7 +60,7 @@ import type {
 	ApiAdminStatus,
 	ApiAdminStorage,
 	ApiAdminStorageDir,
-	ApiModelsSseDownloadData,
+	ApiModelsSseDownloadProgressData,
 	ApiModelsSseEvent
 } from '$lib/types';
 import type { ApiAdminAuditStatus } from '$lib/types/admin-audit';
@@ -1056,7 +1056,7 @@ class AdminStore {
 	private handleDownloadProgress(event: ApiModelsSseEvent): void {
 		if (!event.model) return;
 
-		const data = event.data as unknown as ApiModelsSseDownloadData | undefined;
+		const data = event.data as unknown as ApiModelsSseDownloadProgressData | undefined;
 		const download = this.trackDownload(event.model, true);
 
 		if (data?.progress) {
@@ -1128,15 +1128,16 @@ class AdminStore {
 	}
 
 	private handleStatusEvent(event: ApiModelsSseEvent): void {
-		const status = event.data?.status;
+		const data = event.data && 'status' in event.data ? event.data : null;
+		const status = data?.status;
 
-		if (!event.model || !status) return;
+		if (!event.model || !data || !status) return;
 
 		if (status === ServerModelStatus.UNLOADED) {
 			// a load the user stopped is not a failure, whatever the killed child returned
 			const stopped = this.stoppedByUser.delete(event.model);
 
-			this.exitCodes.set(event.model, stopped ? 0 : (event.data.exit_code ?? 0));
+			this.exitCodes.set(event.model, stopped ? 0 : (data.exit_code ?? 0));
 		} else {
 			this.exitCodes.delete(event.model);
 		}

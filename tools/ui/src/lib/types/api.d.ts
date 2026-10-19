@@ -1,4 +1,5 @@
 import type { ChatMessagePromptProgress, ChatRole } from './chat';
+import type { ModelSidecar } from '$lib/constants';
 import type {
 	ContentPartType,
 	FileTypeAudio,
@@ -111,6 +112,10 @@ export interface ApiModelDataEntry {
 	can_remove?: boolean;
 	/** Modality capabilities, reported by the router for every model regardless of load state */
 	architecture?: ApiModelArchitecture;
+	/** Trained context of the model, read from its GGUF metadata at registration */
+	context_length?: number;
+	/** Sidecar kinds a cached model or an unfinished download has on disk, as -hf resolves them */
+	sidecars?: ModelSidecar[];
 	/** Legacy meta field (may be present in older responses) */
 	meta?: Record<string, unknown> | null;
 }
@@ -150,8 +155,8 @@ export interface ApiModelsSseData {
 }
 
 /**
- * Byte counters of one file of a running download, keyed by its URL in
- * the download_progress payload.
+ * Byte counters of one file of a running download (done <= total), keyed by
+ * its URL in the download_progress payload.
  */
 export interface ApiModelsSseDownloadFile {
 	done: number;
@@ -159,11 +164,11 @@ export interface ApiModelsSseDownloadFile {
 }
 
 /**
- * Payload of a download_progress record on the /models/sse feed.
+ * Per-file size snapshot reported by the download_progress SSE envelope.
  * download_finished and download_failed carry no payload at all.
  */
-export interface ApiModelsSseDownloadData {
-	progress?: Record<string, ApiModelsSseDownloadFile>;
+export interface ApiModelsSseDownloadProgressData {
+	progress: Record<string, ApiModelsSseDownloadFile>;
 }
 
 /**
@@ -178,7 +183,28 @@ export interface ApiModelsSseDownloadData {
 export interface ApiModelsSseEvent {
 	model: string;
 	event: ServerModelsSseEventType;
-	data: ApiModelsSseData;
+	data?: ApiModelsSseData | ApiModelsSseDownloadProgressData;
+}
+
+/**
+ * Request body for POST /models (model download).
+ * `model` is a HuggingFace repo id, optionally suffixed with `:<tag>` to
+ * pin a quantization or sidecar file (e.g. `ggml-org/gemma-3-4b-it-GGUF:Q4_K_M`).
+ */
+export interface ApiModelsDownloadRequest {
+	model: string;
+	/** Sidecar kinds pulled with the model, picked by the server as -hf picks them */
+	sidecars: ModelSidecar[];
+}
+
+/**
+ * Response from POST /models and DELETE /models. The POST endpoint returns
+ * immediately; the download itself runs in the background and emits events
+ * on /models/sse.
+ */
+export interface ApiModelsDownloadResponse {
+	success: boolean;
+	error?: { code: number; message: string; type: string };
 }
 
 export interface ApiModelDetails {
@@ -200,12 +226,6 @@ export interface ApiModelDetails {
 		parameter_size?: string;
 		quantization_level?: string;
 	};
-}
-
-export interface ApiModelListResponse {
-	object: string;
-	data: ApiModelDataEntry[];
-	models?: ApiModelDetails[];
 }
 
 export interface ApiLlamaCppServerProps {
@@ -476,79 +496,32 @@ export interface ApiProcessingState {
 }
 
 /**
- * Router model metadata - extended from ApiModelDataEntry with additional router-specific fields
- * @deprecated Use ApiModelDataEntry instead - the /models endpoint returns this structure directly
+ * Response from POST /models/load
  */
-export interface ApiRouterModelMeta {
-	/** Model identifier (e.g., "ggml-org/Qwen2.5-Omni-7B-GGUF:latest") */
-	name: string;
-	/** Path to model file or manifest */
-	path: string;
-	/** Optional path to multimodal projector */
-	path_mmproj?: string;
-	/** Whether model is in HuggingFace cache */
-	in_cache: boolean;
-	/** Port where model instance is running (0 if not loaded) */
-	port?: number;
-	/** Current status of the model */
-	status: ApiModelStatus;
-	/** Error message if status is FAILED */
-	error?: string;
-}
-
-/**
- * Request to load a model
- */
-export interface ApiRouterModelsLoadRequest {
-	model: string;
-}
-
-/**
- * Response from loading a model
- */
-export interface ApiRouterModelsLoadResponse {
+export interface ApiModelsLoadResponse {
 	success: boolean;
 	error?: string;
 }
 
 /**
- * Request to check model status
+ * Response with list of all models from /v1/models and /models endpoints
+ * (same structure regardless of server mode)
  */
-export interface ApiRouterModelsStatusRequest {
-	model: string;
-}
-
-/**
- * Response with model status
- */
-export interface ApiRouterModelsStatusResponse {
-	model: string;
-	status: ModelStatus;
-	port?: number;
-	error?: string;
-}
-
-/**
- * Response with list of all models from /models endpoint
- * Note: This is the same as ApiModelListResponse - the endpoint returns the same structure
- * regardless of server mode (MODEL or ROUTER)
- */
-export interface ApiRouterModelsListResponse {
+export interface ApiModelsListResponse {
 	object: string;
 	data: ApiModelDataEntry[];
+	/**
+	 * Optional details aligned by index with `data`: `models[i]` describes
+	 * `data[i]`. The server fills both arrays in one pass, so the pairing only
+	 * holds while neither array is filtered independently.
+	 */
+	models?: ApiModelDetails[];
 }
 
 /**
- * Request to unload a model
+ * Response from POST /models/unload
  */
-export interface ApiRouterModelsUnloadRequest {
-	model: string;
-}
-
-/**
- * Response from unloading a model
- */
-export interface ApiRouterModelsUnloadResponse {
+export interface ApiModelsUnloadResponse {
 	success: boolean;
 	error?: string;
 }

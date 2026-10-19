@@ -70,9 +70,12 @@
 	}
 
 	const STATUS_DOT_CLASSES: Record<ServerModelStatus, string> = {
+		[ServerModelStatus.DOWNLOAD_FAILED]: 'bg-red-500',
+		[ServerModelStatus.DOWNLOAD_FINISHED]: 'bg-blue-500',
 		[ServerModelStatus.DOWNLOADED]: 'bg-blue-500',
 		[ServerModelStatus.DOWNLOADING]: 'bg-blue-500 animate-pulse',
 		[ServerModelStatus.FAILED]: 'bg-red-500',
+		[ServerModelStatus.INCOMPLETE]: 'bg-orange-400',
 		[ServerModelStatus.LOADED]: 'bg-green-500',
 		[ServerModelStatus.LOADING]: 'bg-blue-500 animate-pulse',
 		[ServerModelStatus.SLEEPING]: 'bg-orange-400',
@@ -290,7 +293,8 @@
 
 					Unload
 				</Button>
-			{:else}
+			{:else if row.status !== ServerModelStatus.INCOMPLETE}
+				<!-- an unfinished download has no weights to load; it is resumed from Manage models in the chat -->
 				<Button
 					disabled={busy}
 					onclick={() => adminStore.loadModel(row.id)}
@@ -307,7 +311,7 @@
 				</Button>
 			{/if}
 
-			{#if showSettings && onSettings}
+			{#if showSettings && onSettings && row.status !== ServerModelStatus.INCOMPLETE}
 				<Button
 					aria-label="Settings of {row.id}"
 					class="text-muted-foreground hover:text-foreground"

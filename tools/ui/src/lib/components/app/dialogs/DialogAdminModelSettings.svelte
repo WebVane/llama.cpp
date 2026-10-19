@@ -482,9 +482,11 @@
 	}
 
 	function handleFeed(event: ApiModelsSseEvent) {
-		if (!tracker || event.model !== modelId || !event.data?.status) return;
+		const data = event.data && 'status' in event.data ? event.data : null;
 
-		tracker = trackRestartStatus(tracker, event.data.status, event.data.exit_code ?? null);
+		if (!tracker || event.model !== modelId || !data?.status) return;
+
+		tracker = trackRestartStatus(tracker, data.status, data.exit_code ?? null);
 	}
 
 	function setDraft(next: AdminModelSettingsDraft) {

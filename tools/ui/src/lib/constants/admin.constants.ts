@@ -168,9 +168,12 @@ export const ADMIN_MODEL_SOURCE_HINTS: Record<ServerModelSource, string> = {
 };
 
 export const ADMIN_MODEL_STATUS_LABELS: Record<ServerModelStatus, string> = {
+	[ServerModelStatus.DOWNLOAD_FAILED]: 'Download failed',
+	[ServerModelStatus.DOWNLOAD_FINISHED]: 'Downloaded',
 	[ServerModelStatus.DOWNLOADED]: 'Downloaded',
 	[ServerModelStatus.DOWNLOADING]: 'Downloading',
 	[ServerModelStatus.FAILED]: 'Failed',
+	[ServerModelStatus.INCOMPLETE]: 'Incomplete download',
 	[ServerModelStatus.LOADED]: 'Loaded',
 	[ServerModelStatus.LOADING]: 'Loading',
 	[ServerModelStatus.SLEEPING]: 'Sleeping',

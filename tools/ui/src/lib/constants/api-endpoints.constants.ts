@@ -1,5 +1,7 @@
 export const API_MODELS = {
-	/** POST {model}: start a Hugging Face download (router mode) */
+	/** DELETE ?model=<repo:tag>[&sidecar=<kind>]: cancel a download or remove a cache model (router mode) */
+	DELETE: '/models',
+	/** POST {model, sidecars?}: start a Hugging Face download (router mode) */
 	DOWNLOAD: '/models',
 	LIST: '/v1/models',
 	LOAD: '/models/load',

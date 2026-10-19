@@ -2208,7 +2208,8 @@ std::shared_ptr<admin_job> admin_job_start(
             while (true) {
                 if (!eof) {
                     int n = 0;
-                    while ((n = proc.read_output(buf, sizeof(buf))) > 0) {
+                    // stderr is combined into stdout (subprocess_option_combined_stdout_stderr)
+                    while ((n = proc.read_output(SERVER_SUBPROC_STDOUT, buf, sizeof(buf))) > 0) {
                         if (output.size() < ADMIN_PROC_MAX_OUTPUT) {
                             output.append(buf, (size_t) n);
                         }
@@ -3215,8 +3216,9 @@ void server_admin_init(common_params & params) {
     admin_context & ctx = admin_ctx();
     ctx.enabled.store(false);
 
-    // a router child never gets here (it is not a router), this is a second line of defence
-    if (server_child().is_child()) {
+    // a router child never gets here (it is not a router), this is a second line of defence;
+    // no server_child is constructed for the check: in a child it takes over stdout
+    if (std::getenv("LLAMA_SERVER_ROUTER_PORT") != nullptr) {
         return;
     }
 

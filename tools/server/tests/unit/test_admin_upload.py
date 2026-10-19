@@ -761,7 +761,11 @@ def test_upload_never_visible_before_publish():
     finally:
         stop.set()
         poller.join(10)
-    assert len(seen) > 20  # the list was really asked all the time
+    # the list was really asked all the time: no gap between two rescans as long as the checking
+    # phase (1.5 s), so an early listing could not slip through; a rescan takes ~0.2 s since the
+    # router reads the GGUF metadata and the sidecars of every cached model
+    starts = [x[0] for x in seen]
+    assert len(seen) > 10 and max(b - a for a, b in zip(starts, starts[1:])) < 1.0, seen
 
 
 def test_upload_split_set_published_as_one_folder():
