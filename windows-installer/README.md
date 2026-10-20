@@ -122,7 +122,7 @@ refuses with HTTP 403 until the product is activated with a code from the
 License Server:
 
 ```powershell
-.\build-payload.ps1 -Trial -LicenseKeyringJson .\keyring.json   # default: 50 requests
+.\build-payload.ps1 -Trial -LicenseKeyringJson .\keyring.json   # default: 1000 requests
 .\build-payload.ps1 -Trial -TrialLimit 100 -LicenseKeyringJson .\keyring.json
 ```
 

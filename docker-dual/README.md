@@ -121,7 +121,7 @@ can verify the `.lic` it receives on activation:
 ```bash
 DOCKER_BUILDKIT=1 docker build -f docker-dual/Dockerfile \
     --build-arg TRIAL=1 \
-    --build-arg TRIAL_LIMIT=50 \
+    --build-arg TRIAL_LIMIT=1000 \
     --secret id=license_keyring,src=./keyring.json \
     -t llama-dual:trial .
 

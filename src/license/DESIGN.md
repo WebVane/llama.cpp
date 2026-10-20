@@ -422,7 +422,8 @@ Every `Decision{allow=false}` carries a specific `Deny` value. The route layer m
 | `Expired` | 403 | "License expired on YYYY-MM-DD. Renew via the cabinet." |
 | `NotYetValid` | 403 | "License not yet valid (issuedAt in the future). Check system clock." |
 | `RequestLimitReached` | 403 | "Request limit reached (used/limit). Upgrade tariff." |
-| `ClockRollback` | 403 | "System clock moved backwards relative to last-seen state. Refusing to serve." |
+| `ClockRollback` | 403 | "System clock moved backwards relative to last-seen state. Refusing to serve." Lifts by itself once the clock has caught up with last-seen. |
+| `CounterIoError` | 403 | "The request counter could not be saved (state directory full or not writable)." Clears with the next successful write. |
 | `TamperedState` | 403 | "Local counter file tampered with. Refusing to serve." |
 | `ProductMismatch` / `ClientMismatch` | 403 | "License belongs to a different product/tenant. Wrong .lic file." |
 | `TokenInvalid` | 403 | "Integrator token expired or signature mismatch." |

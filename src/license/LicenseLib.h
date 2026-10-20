@@ -62,6 +62,7 @@ enum class DenyReason {
     ProductMismatch,
     ClientMismatch,
     TokenInvalid,
+    CounterIoError,  // counter.dat could not be read / written (disk full, read-only state dir)
 };
 
 const char* deny_reason_label(DenyReason r) noexcept;
@@ -97,13 +98,24 @@ struct Config {
     //   PROVISION_LICENSE_PRODUCT        → product (overrides compile default)
     //   PROVISION_LICENSE_CLIENT_ID      → client_id
     //   PROVISION_LICENSE_ACTIVATION_URL → activation_url
-    //   PROVISION_LICENSE_TRIAL_LIMIT    → trial_limit (decimal)
+    //   PROVISION_LICENSE_TRIAL_LIMIT    → trial_limit (decimal; may only LOWER
+    //                                  the compiled PROVISION_TRIAL_LIMIT, see
+    //                                  effective_trial_limit(); ignored on a
+    //                                  build without that define)
     //   PROVISION_LICENSE_REQUIRE_STABLE_CPU_ID=0 disables the stability gate.
     //
     // main.cpp uses this once at startup; tests pass a hand-built Config
     // and never invoke this factory.
     static Config from_defaults();
 };
+
+// The trial cap this process may run with: the compiled ceiling `cap`
+// (PROVISION_TRIAL_LIMIT) lowered — never raised — by the optional
+// PROVISION_LICENSE_TRIAL_LIMIT override `env` (decimal; nullptr or empty
+// = unset).  An unparsable or out-of-range value leaves the ceiling in
+// force; 0 and negatives pass through so init_trial() refuses them loudly,
+// as it always did.  Pure — the unit tests call it directly.
+int64_t effective_trial_limit(int64_t cap, const char* env) noexcept;
 
 struct InitResult {
     bool ok = false;
@@ -188,6 +200,10 @@ private:
     InitResult init_offline_or_online(Config cfg, std::string raw_lic);
     InitResult init_trial(Config cfg);
     InitResult init_token(Config cfg);
+    // Log the counter going into / out of IoError, once per episode, from
+    // whichever call it happened in (consume, refund, status poll, init).
+    // Caller holds mu_ exclusively.
+    void note_counter_io();
 
     // Reader/writer lock: check_license() runs in Drogon's preHandling
     // advice on EVERY request — as a plain mutex it serialized all IO
@@ -215,6 +231,7 @@ private:
                              : std::chrono::system_clock::now();
     }
     bool initialised_ = false;
+    bool counter_io_logged_ = false;   // see note_counter_io()
 };
 
 }  // namespace visio::license

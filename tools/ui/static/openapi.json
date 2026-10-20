@@ -3,7 +3,7 @@
   "info": {
     "title": "Provision LLM Engine API",
     "version": "1.0.0",
-    "description": "OpenAI-compatible + native endpoints exposed by the Provision LLM Engine (llama-server). Served by the server itself, so \"Try it out\" runs same-origin (no CORS setup needed). In router mode, send a known model id in the `model` field (e.g. `qwen2.5-chat`, `gte-qwen2-embed`).\n\n**Licensed builds** (image `:release`): endpoints tagged _counted_ are metered by the license subsystem. A request is charged one unit per result it produces (a `prompt` / `input` / `documents` array or `n` > 1 counts per element) and only when a 2xx result is delivered; errors and requests the client abandons are not charged. The trial allows 50 requests per install; after that, or with no / an expired license, counted endpoints return HTTP 403 with an `error.license` block and `X-License-Mode` / `X-License-Used` / `X-License-Limit` headers until the product is activated via `POST /license/activate`. Endpoints tagged _exempt_ (health, metadata, tokenize, models, slots, `/license/*`) never consume the budget. Unlicensed builds (`:dev`) have no counter and answer 404 on `/license/*`.\n\nMany routes have aliases (legacy / non-`v1` forms); the canonical path is documented and its aliases are listed in the route description.\n\n**Admin API** (`/admin/*`, tag _Admin_): present only when the server runs in router mode with `PROVISION_ADMIN=1` (otherwise these paths answer 404). In the Docker deployment, and with the host nginx site of `deploy/linux/`, the nginx front door forwards `/admin` (and `/cors-proxy`) only for allow-listed client addresses and answers 403 to everyone else. Every endpoint except the `GET /admin/status` probe also needs the admin key in the `X-Admin-Key` header (use **Authorize**). Loading, unloading, downloading and deleting downloaded models keep using the public model routes (`/models`, `/models/load`, `/models/unload`); the settings, the upload of GGUF files (`/admin/models/upload*`) and the deletion of models of the models directory (`/admin/models/delete`) are protected by the admin key. Changes made through `/admin`, refused admin requests, actions of the server itself and some effects of the public model routes are recorded in an activity log (`GET /admin/audit`). Admin endpoints never consume the license budget."
+    "description": "OpenAI-compatible + native endpoints exposed by the Provision LLM Engine (llama-server). Served by the server itself, so \"Try it out\" runs same-origin (no CORS setup needed). In router mode, send a known model id in the `model` field (e.g. `qwen2.5-chat`, `gte-qwen2-embed`).\n\n**Licensed builds** (image `:release`): endpoints tagged _counted_ are metered by the license subsystem. A request is charged one unit per result it produces (a `prompt` / `input` / `documents` array or `n` > 1 counts per element) and only when a 2xx result is delivered; errors and requests the client abandons are not charged. The trial allows 1000 requests per install; after that, or with no / an expired license, counted endpoints return HTTP 403 with an `error.license` block and `X-License-Mode` / `X-License-Used` / `X-License-Limit` headers until the product is activated via `POST /license/activate`. Endpoints tagged _exempt_ (health, metadata, tokenize, models, slots, `/license/*`) never consume the budget. Unlicensed builds (`:dev`) have no counter and answer 404 on `/license/*`.\n\nMany routes have aliases (legacy / non-`v1` forms); the canonical path is documented and its aliases are listed in the route description.\n\n**Admin API** (`/admin/*`, tag _Admin_): present only when the server runs in router mode with `PROVISION_ADMIN=1` (otherwise these paths answer 404). In the Docker deployment, and with the host nginx site of `deploy/linux/`, the nginx front door forwards `/admin` (and `/cors-proxy`) only for allow-listed client addresses and answers 403 to everyone else. Every endpoint except the `GET /admin/status` probe also needs the admin key in the `X-Admin-Key` header (use **Authorize**). Loading, unloading, downloading and deleting downloaded models keep using the public model routes (`/models`, `/models/load`, `/models/unload`); the settings, the upload of GGUF files (`/admin/models/upload*`) and the deletion of models of the models directory (`/admin/models/delete`) are protected by the admin key. Changes made through `/admin`, refused admin requests, actions of the server itself and some effects of the public model routes are recorded in an activity log (`GET /admin/audit`). Admin endpoints never consume the license budget."
   },
   "servers": [
     { "url": "/", "description": "This server" }
@@ -538,8 +538,8 @@
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/LicenseStatus" },
                 "examples": {
-                  "trial": { "summary": "Trial, 12 of 50 used", "value": { "mode": "trial", "status": "valid", "used": 12, "limit": 50, "reason": "" } },
-                  "exhausted": { "summary": "Trial used up", "value": { "mode": "trial", "status": "none", "used": 50, "limit": 50, "reason": "request_limit_reached" } },
+                  "trial": { "summary": "Trial, 12 of 1000 used", "value": { "mode": "trial", "status": "valid", "used": 12, "limit": 1000, "reason": "" } },
+                  "exhausted": { "summary": "Trial used up", "value": { "mode": "trial", "status": "none", "used": 1000, "limit": 1000, "reason": "request_limit_reached" } },
                   "online": { "summary": "Activated, unlimited tariff", "value": { "mode": "online", "status": "valid", "used": 0, "limit": -1, "reason": "", "product": "LLM", "tariff": "TEST", "expiresAt": "2027-09-23T22:59:59Z" } }
                 }
               }
@@ -583,7 +583,7 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/LicenseActivateResponse" },
-                "example": { "mode": "trial", "status": "none", "used": 50, "limit": 50, "reason": "request_limit_reached", "activated": false, "detail": "activation failed (status=1; detail=...)", "message": "activation failed (status=1; detail=...)" }
+                "example": { "mode": "trial", "status": "none", "used": 1000, "limit": 1000, "reason": "request_limit_reached", "activated": false, "detail": "activation failed (status=1; detail=...)", "message": "activation failed (status=1; detail=...)" }
               }
             }
           }
@@ -1430,9 +1430,9 @@
             "example": {
               "error": {
                 "code": 403,
-                "message": "Trial limit reached: this evaluation build allows 50 inference requests and all of them are used. Activate a license to continue (Settings -> License in the web UI, or POST /license/activate).",
+                "message": "Trial limit reached: this evaluation build allows 1000 inference requests and all of them are used. Activate a license to continue (Settings -> License in the web UI, or POST /license/activate).",
                 "type": "permission_error",
-                "license": { "mode": "trial", "reason": "request_limit_reached", "used": 50, "limit": 50 }
+                "license": { "mode": "trial", "reason": "request_limit_reached", "used": 1000, "limit": 1000 }
               }
             }
           }

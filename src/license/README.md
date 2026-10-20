@@ -44,7 +44,7 @@ when something goes wrong.
 | `PROVISION_LICENSE_CLIENT_ID` | — (env only) | empty | UUID of the customer tenant. Must match `clientId` in any accepted `.lic` |
 | `PROVISION_LICENSE_ACTIVATION_URL` | `PROVISION_LICENSE_ACTIVATION_URL` (`LLAMA_SERVER_LICENSE_ACTIVATION_URL`) | `https://license.scan-dev.com` | override at runtime if the License Server moves |
 | `PROVISION_LICENSE_STATE_DIR` | — | `/var/lib/provision-llm` (Linux); `%PROGRAMDATA%\ProvisionLLM` (Windows) | Must be a **persistent, writable directory** — see §3 |
-| `PROVISION_LICENSE_TRIAL_LIMIT` | `PROVISION_TRIAL_LIMIT` | `50` | Used only in Trial mode |
+| `PROVISION_LICENSE_TRIAL_LIMIT` | `PROVISION_TRIAL_LIMIT` | `50` (provision-server: `LLAMA_SERVER_TRIAL_LIMIT`, default `1000`) | Used only in Trial mode. May only LOWER the compiled `PROVISION_TRIAL_LIMIT`; a higher, non-numeric or out-of-range value leaves the compiled cap in force (warn in the log); on a build without `PROVISION_TRIAL` the variable is ignored (warn) and the default stands; `0` / negative still fails init (`trial mode requires trial_limit > 0`). Until 2026-10-20 it replaced the compiled cap, so it could raise the trial at will |
 | `PROVISION_LICENSE_MODE` | — | unset | Force a mode for the current process |
 | `PROVISION_LICENSE_CPU_ID_OVERRIDE` | — | unset | **Critical for Docker-Online deploys** — see §4 |
 | `PROVISION_LICENSE_HOSTNAME_OVERRIDE` | — | unset | Same |
@@ -61,7 +61,7 @@ The license subsystem writes three files into `state_dir`:
 | File | Purpose | Lifetime |
 |---|---|---|
 | `license.lic` | The signed license (atomically rewritten on each successful `activate()`) | Survives upgrades; rotates on reactivation |
-| `counter.dat` | HMAC-signed request counter, bound to the loaded `.lic`'s SHA-256 hash | Survives upgrades. Re-activating a licence the machine has counted before keeps its tally; only a licence new to the machine starts at 0 |
+| `counter.dat` | HMAC-signed request counter, bound to the loaded `.lic`'s SHA-256 hash and, for a real `.lic`, its `issuedAt` (`lic_issued_unix`, since 2026-10-20; files without the field still verify, and the trial counter never carries it, so older builds keep reading it) | Survives upgrades. Re-activating a licence the machine has counted before keeps its tally; only a licence new to the machine starts at 0. A `.lic` copied into place that was issued strictly later than the bound one (offline renewal, or the first `.lic` after the trial) rebinds the counter at startup the same way; a swap back to a `.lic` of the same or an older date stays fail-closed (`lic_hash_mismatch`) |
 | `counter.dat.ledger` | HMAC-signed tally of every licence this machine has counted (up to 16), mirrored on every counter write | Lets a licence get its real tally back after switching A→B→A, or after `counter.dat` alone is deleted or damaged. Deleting **both** files still starts the licence over — a counter the customer can erase cannot be authoritative on the client |
 | `tokens.json` | Optional integrator-signed token bundle (Token mode) | Operator-managed |
 
@@ -168,7 +168,7 @@ On failure, the `detail` string in the InitResult is also logged at ERROR. Commo
 | `mode resolution failed (no license sources found...)` | No `.lic`, no tokens, no Trial build | Place a `.lic` at `${state_dir}/license.lic` or rebuild with `-DLLAMA_SERVER_TRIAL=ON` |
 | `activation failed (status=N; detail=...)` | `activate()` did not get a usable response | Map status N via `ActivationStatus` enum in `Activation.h` — 1=`InvalidCode`, 2=`NoFreeSlot`, 3=`IdempotencyConflict`, 4=`NetworkError`, 5=`HttpError`, 6=`BadResponse`, 7=`FingerprintMismatch` |
 
-The per-request DenyReason on 403 responses is surfaced in the JSON body under `error` (machine-readable) and `message` (human-readable).
+The per-request DenyReason on 403 responses is surfaced in the JSON body under `error` (machine-readable) and `message` (human-readable). `clock_rollback` is transient: the 403 lifts by itself as soon as the system clock has caught up with the counter's `last_seen` (+60 s skew) — the next request or `/license/status` poll re-reads `counter.dat` (a file swapped or damaged meanwhile gets its own verdict; a missing one is restored from the ledger); no restart needed (until 2026-10-20 it stuck until the process was restarted). `counter_io_error` means `counter.dat` could not be written (full disk, read-only state directory) or read; it clears with the next successful write, and the server log names the path. `tampered_counter` and `lic_hash_mismatch` stay until re-activation.
 
 ---
 

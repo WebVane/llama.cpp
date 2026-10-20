@@ -21,12 +21,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -111,6 +113,22 @@ static fs::path make_sandbox(const char * name) {
     fs::remove_all(root, ec);
     fs::create_directories(root);
     return root;
+}
+
+static int64_t unix_of(std::chrono::system_clock::time_point tp) {
+    return std::chrono::duration_cast<std::chrono::seconds>(tp.time_since_epoch()).count();
+}
+
+static nlohmann::json read_json(const fs::path & p) {
+    try {
+        return nlohmann::json::parse(slurp(p));
+    } catch (...) {
+        return {};
+    }
+}
+
+static void write_bytes(const fs::path & p, const std::string & bytes) {
+    std::ofstream(p, std::ios::binary | std::ios::trunc) << bytes;
 }
 
 // ---------------------------------------------------------------------------
@@ -465,6 +483,388 @@ static void test_counter_full_disk() {
 }
 
 // ---------------------------------------------------------------------------
+// counter: renewal by issue date, clock rollback that lifts, write failures
+// ---------------------------------------------------------------------------
+
+static void test_counter_renewal() {
+    const auto root = make_sandbox("counter-renewal");
+    const auto path = root / "counter.dat";
+    const auto now = t_inside();
+    const std::string lic_a(64, 'a');
+    const std::string lic_b(64, 'b');
+    const std::string trial(64, 't');
+    const int64_t issued_a = unix_of(utc(2026, 5, 1));
+    const int64_t issued_b = unix_of(utc(2026, 6, 1));
+
+    // a licensed counter records the issue date of its .lic
+    {
+        RequestCounter c(path, lic_a, 10, false, issued_a);
+        CHECK(c.load(now) == CounterLoad::FreshState);
+        CHECK(c.reset(now));
+        CHECK(c.consume(now + 1s, 3));
+        const auto j = read_json(path);
+        CHECK(j.contains("lic_issued_unix") && j["lic_issued_unix"] == issued_a);
+    }
+    // a newer .lic is a renewal of it; the same date, an older one or a trial over it is not
+    {
+        RequestCounter newer(path, lic_b, 10, false, issued_b);
+        CHECK(newer.load(now + 2s) == CounterLoad::LicHashMismatch);
+        CHECK(newer.mismatch_is_renewal());
+        RequestCounter same(path, lic_b, 10, false, issued_a);
+        CHECK(same.load(now + 2s) == CounterLoad::LicHashMismatch);
+        CHECK(!same.mismatch_is_renewal());
+        RequestCounter older(path, lic_b, 10, false, issued_a - 86400);
+        CHECK(older.load(now + 2s) == CounterLoad::LicHashMismatch);
+        CHECK(!older.mismatch_is_renewal());
+        RequestCounter tr(path, trial, 10, true);
+        CHECK(tr.load(now + 2s) == CounterLoad::LicHashMismatch);
+        CHECK(!tr.mismatch_is_renewal());
+        RequestCounter own(path, lic_a, 10, false, issued_a);
+        CHECK(own.load(now + 2s) == CounterLoad::Ok);
+        CHECK(!own.mismatch_is_renewal());
+        CHECK(own.snapshot().used == 3);
+    }
+    // the trial counter keeps the five-field format older builds verify, and any .lic renews it
+    {
+        const auto tpath = root / "trial.dat";
+        RequestCounter tr(tpath, trial, 5, true);
+        CHECK(tr.load(now) == CounterLoad::FreshState);
+        CHECK(tr.consume(now));
+        CHECK(!read_json(tpath).contains("lic_issued_unix"));
+        RequestCounter lic(tpath, lic_a, 10, false, issued_a);
+        CHECK(lic.load(now + 1s) == CounterLoad::LicHashMismatch);
+        CHECK(lic.mismatch_is_renewal());
+    }
+    // a counted licence's file from before the field loads and is rewritten with the date
+    {
+        const auto lpath = root / "legacy.dat";
+        {
+            RequestCounter old(lpath, lic_a, 10, false);   // no date: what an older build wrote
+            CHECK(old.load(now) == CounterLoad::FreshState);
+            CHECK(old.reset(now));
+            CHECK(old.consume(now + 1s, 2));
+            CHECK(!read_json(lpath).contains("lic_issued_unix"));
+        }
+        RequestCounter c(lpath, lic_a, 10, false, issued_a);
+        CHECK(c.load(now + 2s) == CounterLoad::Ok);
+        CHECK(c.snapshot().used == 2);
+        const auto j = read_json(lpath);
+        CHECK(j.contains("lic_issued_unix") && j["lic_issued_unix"] == issued_a);
+        RequestCounter again(lpath, lic_a, 10, false, issued_a);
+        CHECK(again.load(now + 3s) == CounterLoad::Ok);
+        CHECK(again.snapshot().used == 2);
+    }
+    // the date is protected once present: stripped, or not an integer -> tampered
+    {
+        auto j = read_json(path);
+        CHECK(j.contains("lic_issued_unix"));
+        j.erase("lic_issued_unix");
+        write_bytes(path, j.dump());
+        RequestCounter c(path, lic_a, 10, false, issued_a);
+        CHECK(c.load(now + 4s) == CounterLoad::Tampered);
+
+        const auto spath = root / "string-date.dat";
+        RequestCounter w(spath, lic_a, 10, false, issued_a);
+        CHECK(w.load(now) == CounterLoad::FreshState);
+        CHECK(w.reset(now));
+        auto s = read_json(spath);
+        s["lic_issued_unix"] = std::to_string(issued_a);
+        write_bytes(spath, s.dump());
+        RequestCounter r(spath, lic_a, 10, false, issued_a);
+        CHECK(r.load(now + 1s) == CounterLoad::Tampered);
+    }
+    // a renewal installed while the clock is behind counter.dat: clock_rollback first, and once the clock
+    // catches up the reload rebinds it like a start would (it used to end in lic_hash_mismatch)
+    {
+        const auto rpath = root / "renew-after-rollback.dat";
+        {
+            RequestCounter a(rpath, lic_a, 10, false, issued_a);
+            CHECK(a.load(now) == CounterLoad::FreshState);
+            CHECK(a.reset(now + 2h));                       // last_seen two hours ahead of `now`
+        }
+        RequestCounter b(rpath, lic_b, 10, false, issued_b);
+        CounterRecovery what = CounterRecovery::LedgerRestored;
+        CHECK(b.load_and_recover(now, &what) == CounterLoad::Rollback);
+        CHECK(what == CounterRecovery::None);
+        CHECK(!b.consume(now + 1h));
+        CHECK(b.consume(now + 2h + 1s));
+        CHECK(b.last_load_status() == CounterLoad::Ok);
+        CHECK(b.snapshot().used == 1);
+        CHECK(read_json(rpath)["lic_hash"] == lic_b);
+    }
+    // a renewal the ledger already knows but whose entry lies in the future (clock behind it) is not reset
+    // to a fresh budget: closed as a clock rollback with that tally, restored once the clock catches up
+    {
+        const auto fpath = root / "renew-future-entry.dat";
+        {
+            RequestCounter b(fpath, lic_b, 10, false, issued_b);
+            CHECK(b.load(now) == CounterLoad::FreshState);
+            CHECK(b.reset(now + 1h));
+            CHECK(b.consume(now + 1h, 7));                  // ledger: B used 7, last_seen now + 1 h
+            RequestCounter a(fpath, lic_a, 10, false, issued_a);
+            CHECK(a.load(now + 1h) == CounterLoad::LicHashMismatch);
+            CHECK(a.reset(now));                            // counter.dat bound to A again, last_seen now
+        }
+        RequestCounter b(fpath, lic_b, 10, false, issued_b);
+        CounterRecovery what = CounterRecovery::RenewalFresh;
+        CHECK(b.load_and_recover(now, &what) == CounterLoad::Rollback);
+        CHECK(what == CounterRecovery::None);
+        CHECK(b.snapshot().used == 7);
+        CHECK(!b.consume(now + 1s));
+        CHECK(read_json(fpath)["lic_hash"] == lic_a);
+        // the same instance restores the tally once the clock has passed the entry
+        CHECK(b.consume(now + 1h + 1s));
+        CHECK(b.last_load_status() == CounterLoad::Ok);
+        CHECK(b.snapshot().used == 8);
+        CHECK(read_json(fpath)["lic_hash"] == lic_b);
+    }
+    // the clock set back and counter.dat deleted: no fresh budget over the ledger's tally — closed as a
+    // rollback until the clock catches up, then the tally comes back
+    {
+        const auto tpath = root / "trial-future.dat";
+        {
+            RequestCounter tr(tpath, trial, 5, true);
+            CHECK(tr.load(now + 1h) == CounterLoad::FreshState);
+            CHECK(tr.consume(now + 1h, 5));                 // exhausted; ledger: used 5, last_seen now + 1 h
+        }
+        std::error_code ec;
+        fs::remove(tpath, ec);
+        RequestCounter tr(tpath, trial, 5, true);
+        CHECK(tr.load_and_recover(now) == CounterLoad::Rollback);
+        CHECK(tr.snapshot().used == 5);
+        CHECK(!tr.consume(now + 1s));
+        CHECK(!tr.consume(now + 1h + 1s));                  // caught up: restored, and still exhausted
+        CHECK(tr.last_load_status() == CounterLoad::Ok);
+        CHECK(tr.snapshot().used == 5);
+    }
+    // counter.dat that cannot be read (here: a directory in its place) with no ledger entry stays closed,
+    // and opens by itself once it can be read again
+    {
+        const auto dpath = root / "unreadable.dat";
+        fs::create_directories(dpath);
+        RequestCounter c(dpath, std::string(64, 'u'), 10, true);
+        const auto st = c.load_and_recover(now);
+        CHECK(st == CounterLoad::IoError || st == CounterLoad::Tampered);
+        CHECK(!c.consume(now + 1s));
+        if (st == CounterLoad::IoError) {               // Windows; elsewhere a directory reads as empty
+            std::error_code ec;
+            fs::remove_all(dpath, ec);
+            CHECK(c.consume(now + 2s));
+            CHECK(c.last_load_status() == CounterLoad::FreshState);   // a new file, as on a first start
+            CHECK(c.snapshot().used == 1);
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+static void test_counter_rollback_lifts() {
+    const auto root = make_sandbox("counter-rollback");
+    const auto path = root / "counter.dat";
+    const std::string lic(64, 'r');
+    const auto now = t_inside();
+
+    {
+        RequestCounter c(path, lic, 10, true);
+        CHECK(c.load(now) == CounterLoad::FreshState);
+        CHECK(c.consume(now, 2));
+    }
+    // started with the clock an hour behind: closed, the tally is the file's, and it opens again by itself
+    {
+        RequestCounter c(path, lic, 10, true);
+        CHECK(c.load(now - 1h) == CounterLoad::Rollback);
+        CHECK(c.snapshot().used == 2);
+        CHECK(!c.consume(now - 30min));
+        CHECK(c.last_load_status() == CounterLoad::Rollback);
+        CHECK(c.consume(now + 1s));
+        CHECK(c.last_load_status() == CounterLoad::Ok);
+        CHECK(c.snapshot().used == 3);
+    }
+    // a rollback in the middle of the process lifts too, and a refund after it reaches the file
+    {
+        RequestCounter c(path, lic, 10, true);
+        CHECK(c.load(now + 2s) == CounterLoad::Ok);
+        CHECK(c.consume(now + 10min));            // last_seen = now + 10 min
+        CHECK(!c.consume(now + 3s));              // the clock stepped back
+        CHECK(c.last_load_status() == CounterLoad::Rollback);
+        CHECK(!c.refund(now + 4s, 1));            // still behind: nothing moves
+        CHECK(c.consume(now + 10min + 1s));       // caught up
+        CHECK(c.snapshot().used == 5);
+        CHECK(c.refund(now + 10min + 2s, 1));
+        CHECK(c.snapshot().used == 4);
+    }
+    // refresh() (the status poll) lifts it as well
+    {
+        RequestCounter c(path, lic, 10, true);
+        CHECK(c.load(now) == CounterLoad::Rollback);
+        CHECK(!c.refresh(now + 1min));
+        CHECK(c.last_load_status() == CounterLoad::Rollback);
+        (void) c.refresh(now + 11min);
+        CHECK(c.last_load_status() == CounterLoad::Ok);
+        CHECK(c.snapshot().used == 4);
+    }
+    // counter.dat gone while closed: the tally comes back from the ledger, not from zero
+    {
+        RequestCounter c(path, lic, 10, true);
+        CHECK(c.load(now) == CounterLoad::Rollback);
+        std::error_code ec;
+        fs::remove(path, ec);
+        CHECK(c.consume(now + 12min));
+        CHECK(c.snapshot().used == 5);
+    }
+    // refund() lifts a rollback that is over by itself: the reservation is given back from the file's tally
+    {
+        RequestCounter c(path, lic, 10, true);
+        CHECK(c.load(now + 12min) == CounterLoad::Ok);   // used = 5
+        CHECK(c.consume(now + 20min));                   // reserved: used = 6, last_seen = now + 20 min
+        CHECK(!c.consume(now + 12min + 1s));             // the clock stepped back
+        CHECK(c.last_load_status() == CounterLoad::Rollback);
+        CHECK(c.refund(now + 20min + 1s, 1));            // caught up, no consume in between
+        CHECK(c.last_load_status() == CounterLoad::Ok);
+        CHECK(c.snapshot().used == 5);
+        RequestCounter again(path, lic, 10, true);
+        CHECK(again.load(now + 20min + 2s) == CounterLoad::Ok);
+        CHECK(again.snapshot().used == 5);
+    }
+    // counter.dat gone while closed and the disk refuses the restore: open with the ledger's tally and
+    // IoError, refused without counting, and counting again once the disk takes writes
+    {
+        RequestCounter c(path, lic, 10, true);
+        CHECK(c.load(now + 10min) == CounterLoad::Rollback);
+        std::error_code ec;
+        fs::remove(path, ec);
+        durable_write_test_fail(0, 1000, 0);
+        CHECK(!c.consume(now + 21min));
+        CHECK(c.last_load_status() == CounterLoad::IoError);
+        CHECK(c.snapshot().used == 5);
+        durable_write_test_fail(0, 0, 0);
+        CHECK(c.consume(now + 21min + 1s));
+        CHECK(c.last_load_status() == CounterLoad::Ok);
+        CHECK(c.snapshot().used == 6);
+    }
+    // a file damaged while closed gets the verdict a restart gives it: the ledger's tally while the ledger
+    // is intact, and closed (tampered) when the ledger is damaged too
+    const auto damage = [](const fs::path & p) {
+        auto bytes = slurp(p);
+        CHECK(!bytes.empty());
+        if (!bytes.empty()) {
+            bytes[bytes.size() / 2] ^= 0x01;
+        }
+        write_bytes(p, bytes);
+    };
+    {
+        RequestCounter c(path, lic, 10, true);
+        CHECK(c.load(now) == CounterLoad::Rollback);
+        damage(path);
+        CHECK(c.consume(now + 22min));
+        CHECK(c.snapshot().used == 7);
+    }
+    {
+        RequestCounter c(path, lic, 10, true);
+        CHECK(c.load(now) == CounterLoad::Rollback);
+        damage(path);
+        damage(fs::path(path.string() + ".ledger"));
+        CHECK(!c.consume(now + 23min));
+        CHECK(c.last_load_status() == CounterLoad::Tampered);
+        CHECK(!c.consume(now + 24min));
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+static void test_counter_window_roll_on_load() {
+    // a licensed counter loaded after its 30-day window rolls the window forward and persists it inside
+    // load(); on Windows that rename failed while load() still held counter.dat open
+    const auto root = make_sandbox("counter-roll-on-load");
+    const auto path = root / "counter.dat";
+    const std::string lic(64, 'w');
+    const int64_t issued = unix_of(utc(2026, 6, 1));
+    const auto now = t_inside();
+    {
+        RequestCounter c(path, lic, 5, false, issued);
+        CHECK(c.load(now) == CounterLoad::FreshState);
+        CHECK(c.reset(now));
+        CHECK(c.consume(now + 1s, 5));
+    }
+    const auto later = now + std::chrono::seconds(kCounterWindowSeconds + 60);
+    RequestCounter c(path, lic, 5, false, issued);
+    CHECK(c.load(later) == CounterLoad::Ok);
+    CHECK(c.snapshot().used == 0);
+    const auto j = read_json(path);
+    CHECK(j.contains("used") && j["used"] == 0);
+    CHECK(j.contains("window_start_unix") && j["window_start_unix"] == unix_of(now) + kCounterWindowSeconds);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+static void test_counter_io_error() {
+    const auto root = make_sandbox("counter-io");
+    const auto path = root / "counter.dat";
+    const std::string lic(64, 'e');
+    const auto now = t_inside();
+
+    RequestCounter c(path, lic, 10, true);
+    CHECK(c.load(now) == CounterLoad::FreshState);
+    CHECK(c.consume(now));
+    // the write fails: refused, nothing charged, reported as an I/O problem
+    durable_write_test_fail(0, 1, 0);
+    CHECK(!c.consume(now + 1s));
+    CHECK(c.last_load_status() == CounterLoad::IoError);
+    CHECK(c.snapshot().used == 1);
+    durable_write_test_fail(0, 0, 0);
+    // the disk takes writes again: the counter is still open, no restart
+    CHECK(c.consume(now + 2s));
+    CHECK(c.last_load_status() == CounterLoad::Ok);
+    CHECK(c.snapshot().used == 2);
+    // a failed refund reports it the same way
+    durable_write_test_fail(0, 1, 0);
+    CHECK(!c.refund(now + 3s, 1));
+    CHECK(c.last_load_status() == CounterLoad::IoError);
+    CHECK(c.snapshot().used == 2);
+    durable_write_test_fail(0, 0, 0);
+    CHECK(c.refund(now + 4s, 1));
+    CHECK(c.last_load_status() == CounterLoad::Ok);
+    CHECK(c.snapshot().used == 1);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// ---------------------------------------------------------------------------
+// trial cap: the environment may lower it, never raise it
+// ---------------------------------------------------------------------------
+
+static void test_trial_limit_env() {
+    CHECK(effective_trial_limit(1000, nullptr) == 1000);
+    CHECK(effective_trial_limit(1000, "") == 1000);
+    CHECK(effective_trial_limit(1000, "50") == 50);
+    CHECK(effective_trial_limit(1000, "1000") == 1000);
+    CHECK(effective_trial_limit(1000, "9000000000") == 1000);
+    CHECK(effective_trial_limit(1000, "abc") == 1000);
+    CHECK(effective_trial_limit(1000, "99999999999999999999999") == 1000);
+    CHECK(effective_trial_limit(1000, "0") == 0);     // init_trial() refuses it loudly
+    CHECK(effective_trial_limit(1000, "-5") == -5);
+
+    set_env("PROVISION_LICENSE_TRIAL_LIMIT", "9000000000");
+    const int64_t raised = Config::from_defaults().trial_limit;
+    set_env("PROVISION_LICENSE_TRIAL_LIMIT", "2");
+    const int64_t lowered = Config::from_defaults().trial_limit;
+    set_env("PROVISION_LICENSE_TRIAL_LIMIT", "abc");
+    const int64_t garbage = Config::from_defaults().trial_limit;
+    set_env("PROVISION_LICENSE_TRIAL_LIMIT", "");
+    const int64_t unset = Config::from_defaults().trial_limit;
+#ifdef PROVISION_TRIAL_LIMIT
+    CHECK(unset == PROVISION_TRIAL_LIMIT);
+    CHECK(raised == PROVISION_TRIAL_LIMIT);
+    CHECK(garbage == PROVISION_TRIAL_LIMIT);
+    CHECK(lowered == std::min<int64_t>(2, PROVISION_TRIAL_LIMIT));
+#else
+    // no compiled cap to lower: the variable is ignored and the Config default stands
+    CHECK(unset == Config{}.trial_limit);
+    CHECK(raised == unset && lowered == unset && garbage == unset);
+#endif
+}
+
+// ---------------------------------------------------------------------------
 // activation client (mocked transport)
 // ---------------------------------------------------------------------------
 
@@ -677,6 +1077,132 @@ static void test_facade_trial_then_activation() {
     fs::remove_all(root, ec);
 }
 
+static void restart_facade(LicenseLib & lib, std::function<std::chrono::system_clock::time_point()> clock) {
+    lib.reset_for_test();
+    lib.set_keyring_for_test(test_keyring());
+    lib.set_now_for_test(std::move(clock));
+}
+
+// a signed .lic copied into place after the trial (offline sale, restore from a backup) rebinds the
+// trial counter at init; before, every request got lic_hash_mismatch until counter.dat was deleted
+static void test_facade_lic_after_trial() {
+    const auto root = make_sandbox("facade-lic-after-trial");
+    set_env("PROVISION_LICENSE_CPU_ID_OVERRIDE", "stable-machine-id-aaaa");
+    set_env("PROVISION_LICENSE_HOSTNAME_OVERRIDE", "host-1");
+    set_env("PROVISION_LICENSE_MODE", "trial");
+
+    auto & lib = LicenseLib::instance();
+    auto cfg = facade_config(root);
+    cfg.product = "OCR";   // the golden offline .lic is for product OCR, issued 2026-06-01, 100000 requests
+
+    restart_facade(lib, [] { return t_inside(); });
+    auto r = lib.init(cfg);
+    CHECK(r.ok && r.mode == Mode::Trial);
+    CHECK(lib.authorize_request().allow);   // counter.dat is now bound to the trial
+
+    write_bytes(root / "license.lic", slurp(vectors_dir() / "golden" / "offline.lic"));
+    set_env("PROVISION_LICENSE_MODE", "");
+    restart_facade(lib, [] { return t_inside(); });
+    r = lib.init(cfg);
+    CHECK(r.ok && r.mode == Mode::Offline);
+    auto d = lib.authorize_request();
+    CHECK(d.allow);
+    CHECK(d.used == 1 && d.limit == 100000);
+    CHECK(lib.check_license().allow);
+
+    // the rebind is persisted: the next start loads the counter as the licence's own
+    restart_facade(lib, [] { return t_inside(); });
+    r = lib.init(cfg);
+    CHECK(r.ok && r.mode == Mode::Offline);
+    d = lib.authorize_request();
+    CHECK(d.allow && d.used == 2);
+
+    // the trial over the licence again is a swap back: refused
+    set_env("PROVISION_LICENSE_MODE", "trial");
+    restart_facade(lib, [] { return t_inside(); });
+    r = lib.init(cfg);
+    CHECK(r.ok && r.mode == Mode::Trial);
+    d = lib.authorize_request();
+    CHECK(!d.allow && d.reason == DenyReason::LicHashMismatch);
+
+    lib.reset_for_test();
+    set_env("PROVISION_LICENSE_MODE", "");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// trial gate end to end: a clock rollback lifts without a restart, a failed counter write is reported as
+// such and not as a reached limit
+static void test_facade_clock_and_disk() {
+    const auto root = make_sandbox("facade-clock-disk");
+    set_env("PROVISION_LICENSE_CPU_ID_OVERRIDE", "stable-machine-id-aaaa");
+    set_env("PROVISION_LICENSE_HOSTNAME_OVERRIDE", "host-1");
+    set_env("PROVISION_LICENSE_MODE", "trial");
+
+    auto & lib = LicenseLib::instance();
+    auto clock = std::make_shared<std::chrono::system_clock::time_point>(t_inside());
+    restart_facade(lib, [clock] { return *clock; });
+    auto r = lib.init(facade_config(root));   // trial_limit = 3
+    CHECK(r.ok && r.mode == Mode::Trial);
+    CHECK(lib.authorize_request().allow);
+
+    // the clock steps back an hour (VM snapshot, NTP): refused on both gates
+    *clock = t_inside() - 1h;
+    auto d = lib.authorize_request();
+    CHECK(!d.allow && d.reason == DenyReason::ClockRollback);
+    d = lib.check_license();
+    CHECK(!d.allow && d.reason == DenyReason::ClockRollback);
+    // caught up: open again, no restart, the tally intact
+    *clock = t_inside() + 1s;
+    d = lib.check_license();
+    CHECK(d.allow && d.used == 1);
+    d = lib.authorize_request();
+    CHECK(d.allow && d.used == 2);
+
+    // the state directory refuses writes: counter_io_error, not request_limit_reached
+    durable_write_test_fail(0, 1000, 0);
+    d = lib.authorize_request();
+    CHECK(!d.allow && d.reason == DenyReason::CounterIoError && d.used == 2);
+    // a batch that does not fit is refused for the limit, whatever the disk does
+    d = lib.authorize_request(2);
+    CHECK(!d.allow && d.reason == DenyReason::RequestLimitReached);
+    d = lib.check_license();
+    CHECK(!d.allow && d.reason == DenyReason::CounterIoError);
+    // space freed: the status poll clears it by itself, no request needed
+    durable_write_test_fail(0, 0, 0);
+    d = lib.check_license();
+    CHECK(d.allow && d.used == 2);
+    d = lib.authorize_request();
+    CHECK(d.allow && d.used == 3);
+    CHECK(lib.check_license().reason == DenyReason::RequestLimitReached);
+    // at the limit the answer is the limit, also on the status poll while a write keeps failing
+    durable_write_test_fail(0, 1000, 0);
+    CHECK(!lib.refund_request(1));
+    d = lib.check_license();
+    CHECK(!d.allow && d.reason == DenyReason::RequestLimitReached && d.used == 3);
+    d = lib.authorize_request();
+    CHECK(!d.allow && d.reason == DenyReason::RequestLimitReached);
+    durable_write_test_fail(0, 0, 0);
+    CHECK(lib.refund_request(1));
+    CHECK(lib.check_license().allow);
+
+    // counter.dat deleted: the next start takes the trial's tally from the ledger, it does not start over
+    {
+        std::error_code ec;
+        fs::remove(root / "counter.dat", ec);
+    }
+    restart_facade(lib, [clock] { return *clock; });
+    r = lib.init(facade_config(root));
+    CHECK(r.ok && r.mode == Mode::Trial);
+    d = lib.check_license();
+    CHECK(d.allow && d.used == 2);
+
+    lib.reset_for_test();
+    set_env("PROVISION_LICENSE_MODE", "");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 int main() {
     test_base64url();
     test_sha256();
@@ -685,8 +1211,15 @@ int main() {
     test_fingerprint();
     test_request_counter();
     test_counter_full_disk();
+    test_counter_renewal();
+    test_counter_rollback_lifts();
+    test_counter_window_roll_on_load();
+    test_counter_io_error();
+    test_trial_limit_env();
     test_activation_client();
     test_facade_trial_then_activation();
+    test_facade_lic_after_trial();
+    test_facade_clock_and_disk();
 
     if (n_failed) {
         std::fprintf(stderr, "%d check(s) failed\n", n_failed);

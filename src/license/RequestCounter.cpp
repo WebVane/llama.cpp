@@ -60,17 +60,24 @@ std::string hmac_sha256_hex(std::string_view msg) {
 // a hard break with v1 counter.dat files (they fail the HMAC and load
 // returns Tampered → fail-closed → operator either deletes counter.dat
 // or re-activates, which resets cleanly).
+// lic_issued_unix joined later WITHOUT a break: it is protected only when
+// the file carries it, so a file written before it existed (and every
+// trial counter, which never carries it) still verifies over the five old
+// fields, while a field stripped from a six-field file breaks the HMAC like
+// any other edit.
 std::string canonical_protected(int64_t used,
                                 int64_t last_seen_unix,
                                 int64_t window_start_unix,
                                 int64_t limit,
-                                const std::string& lic_hash) {
+                                const std::string& lic_hash,
+                                std::optional<int64_t> lic_issued_unix) {
     json j;
     j["used"]              = used;
     j["last_seen_unix"]    = last_seen_unix;
     j["window_start_unix"] = window_start_unix;
     j["limit"]             = limit;
     j["lic_hash"]          = lic_hash;
+    if (lic_issued_unix) j["lic_issued_unix"] = *lic_issued_unix;
     return jcs_canonicalize(j);
 }
 
@@ -148,10 +155,12 @@ bool ledger_entry_valid(const json& e) {
 RequestCounter::RequestCounter(fs::path path,
                                std::string lic_hash,
                                int64_t limit,
-                               bool hard_limit)
+                               bool hard_limit,
+                               int64_t lic_issued_unix)
     : path_(std::move(path)),
       lic_hash_(std::move(lic_hash)),
       limit_(limit),
+      lic_issued_unix_(lic_issued_unix),
       hard_limit_(hard_limit) {}
 
 bool RequestCounter::advance_window_if_needed(int64_t now_unix) {
@@ -204,6 +213,10 @@ CounterLoad RequestCounter::load(std::chrono::system_clock::time_point now) {
     std::ostringstream oss;
     oss << in.rdbuf();
     const std::string raw = oss.str();
+    // Closed here, not at the end of load(): the migration / window-roll
+    // write below renames a temp file over counter.dat, and on Windows a
+    // rename fails with ERROR_ACCESS_DENIED while the file is still open.
+    in.close();
 
     json j;
     try {
@@ -224,6 +237,17 @@ CounterLoad RequestCounter::load(std::chrono::system_clock::time_point now) {
         fail_closed_ = true;
         return last_load_;
     }
+    // Optional: absent from trial counters and from files written before
+    // the field existed.
+    std::optional<int64_t> f_issued;
+    if (j.contains("lic_issued_unix")) {
+        if (!j["lic_issued_unix"].is_number_integer()) {
+            last_load_ = CounterLoad::Tampered;
+            fail_closed_ = true;
+            return last_load_;
+        }
+        f_issued = j["lic_issued_unix"].get<int64_t>();
+    }
 
     const int64_t f_used      = j["used"].get<int64_t>();
     const int64_t f_last_seen = j["last_seen_unix"].get<int64_t>();
@@ -233,7 +257,7 @@ CounterLoad RequestCounter::load(std::chrono::system_clock::time_point now) {
     const std::string f_hmac  = j["hmac"].get<std::string>();
 
     const std::string canon =
-        canonical_protected(f_used, f_last_seen, f_window, f_limit, f_lic);
+        canonical_protected(f_used, f_last_seen, f_window, f_limit, f_lic, f_issued);
     if (hmac_sha256_hex(canon) != f_hmac) {
         last_load_ = CounterLoad::Tampered;
         fail_closed_ = true;
@@ -241,6 +265,12 @@ CounterLoad RequestCounter::load(std::chrono::system_clock::time_point now) {
     }
 
     if (f_last_seen > now_unix + kRollbackSkewSec) {
+        // Keep the file's tally in memory: reopen() compares
+        // last_seen with the clock to tell when the rollback is over, and a
+        // diagnostic snapshot() still reports the real `used`.
+        used_ = f_used;
+        last_seen_unix_ = f_last_seen;
+        window_start_unix_ = f_window;
         last_load_ = CounterLoad::Rollback;
         fail_closed_ = true;
         return last_load_;
@@ -249,15 +279,17 @@ CounterLoad RequestCounter::load(std::chrono::system_clock::time_point now) {
     if (f_lic != lic_hash_) {
         // Counter file belongs to a different .lic.  Could be a
         // legitimate activation (in which case the activation flow
-        // will call reset() right after), or an attempt to roll back
-        // to an older .lic to reuse its budget.  load() fails closed;
-        // only an explicit reset() unblocks.
+        // will call reset() right after), a renewal copied into place
+        // (init() asks mismatch_is_renewal() and rebinds), or an attempt
+        // to roll back to an older .lic to reuse its budget.  load()
+        // fails closed; only an explicit reset() / restore unblocks.
         // Pre-populate in-memory state with the file's used/last_seen/
         // window so a diagnostic snapshot() still reports something
-        // useful.
+        // useful, and keep the file's issue date for the renewal test.
         used_ = f_used;
         last_seen_unix_ = f_last_seen;
         window_start_unix_ = f_window;
+        file_lic_issued_unix_ = f_issued;
         last_load_ = CounterLoad::LicHashMismatch;
         fail_closed_ = true;
         return last_load_;
@@ -276,11 +308,98 @@ CounterLoad RequestCounter::load(std::chrono::system_clock::time_point now) {
     // Roll the window forward if `now` has crossed one or more 30-day
     // boundaries since the file was last written.  Persist immediately
     // so the next load() observes the reset budget even if the process
-    // dies before the first consume().
-    if (advance_window_if_needed(now_unix)) {
+    // dies before the first consume().  A counted licence's file from
+    // before lic_issued_unix is rewritten too, so it records the bound
+    // licence's issue date from now on (the unlimited path never writes on
+    // consume(), and a trial counter has no date to record).
+    const bool migrate = !f_issued && lic_issued_unix_ > 0 && limit_ > 0;
+    if (advance_window_if_needed(now_unix) || migrate) {
         (void)write_atomic();   // best-effort; IO failure surfaces on consume()
     }
     return last_load_;
+}
+
+bool RequestCounter::mismatch_is_renewal() const {
+    if (last_load_ != CounterLoad::LicHashMismatch) return false;
+    // Strictly later: the same second is not a renewal, and a counter with
+    // no issue date of its own (trial) is never one.
+    return lic_issued_unix_ > file_lic_issued_unix_.value_or(0);
+}
+
+CounterLoad RequestCounter::load_and_recover(std::chrono::system_clock::time_point now,
+                                             CounterRecovery* what) {
+    CounterRecovery done = CounterRecovery::None;
+    const CounterLoad status = load(now);
+    // A ledger entry the clock is behind is not restored (restore_from_ledger
+    // refuses it), but it is not ignored either: close_on_future_entry()
+    // closes the counter as Rollback with that tally, and reopen() restores
+    // it once the clock has caught up.  Without it a missing counter.dat with
+    // the clock set back opened at used=0 and the first write overwrote the
+    // known tally in the ledger.
+    if (status == CounterLoad::FreshState || status == CounterLoad::Tampered ||
+        status == CounterLoad::IoError) {
+        // counter.dat missing or unreadable: the ledger's tally instead of a
+        // fresh start — deleting counter.dat alone must not refill a budget.
+        if (restore_from_ledger(now)) {
+            done = CounterRecovery::LedgerRestored;
+        } else {
+            (void) close_on_future_entry(now);
+        }
+    } else if (status == CounterLoad::LicHashMismatch && mismatch_is_renewal()) {
+        if (restore_from_ledger(now)) {
+            done = CounterRecovery::RenewalRestored;
+        } else if (close_on_future_entry(now)) {
+            // known licence, clock behind its tally: wait for the clock
+        } else if (!ledger_has_entry()) {
+            // Genuinely new to this machine.  A failed write leaves the reset
+            // open in memory with IoError; the next write persists it.
+            (void) reset(now);
+            done = CounterRecovery::RenewalFresh;
+        }
+        // else: the ledger has an entry it cannot use — resetting would hand
+        // out a fresh budget over a known licence, so it stays closed.
+    }
+    if (what) *what = done;
+    return last_load_;
+}
+
+bool RequestCounter::close_on_future_entry(std::chrono::system_clock::time_point now) {
+    const int64_t now_unix = std::chrono::duration_cast<std::chrono::seconds>(
+        now.time_since_epoch()).count();
+    const auto entries = read_ledger(ledger_path());
+    if (!entries || !entries->contains(lic_hash_)) return false;
+    const json& e = (*entries)[lic_hash_];
+    if (!ledger_entry_valid(e)) return false;
+    if (e["last_seen_unix"].get<int64_t>() <= now_unix + kRollbackSkewSec) return false;
+    used_              = e["used"].get<int64_t>();
+    last_seen_unix_    = e["last_seen_unix"].get<int64_t>();
+    window_start_unix_ = e["window_start_unix"].get<int64_t>();
+    last_load_   = CounterLoad::Rollback;
+    fail_closed_ = true;
+    return true;
+}
+
+bool RequestCounter::reopen(std::chrono::system_clock::time_point now) {
+    if (!fail_closed_) return true;
+    if (last_load_ == CounterLoad::Rollback) {
+        const int64_t now_unix = std::chrono::duration_cast<std::chrono::seconds>(
+            now.time_since_epoch()).count();
+        if (last_seen_unix_ > now_unix + kRollbackSkewSec) return false;
+    } else if (last_load_ != CounterLoad::IoError) {
+        // Tampered / LicHashMismatch wait for reset() / activation / restart.
+        return false;
+    }
+    // The same load + recovery a restart runs: a file swapped or damaged
+    // meanwhile gets its own verdict (and keeps us closed), a file gone
+    // meanwhile takes its tally from the ledger instead of starting over, a
+    // renewal copied in meanwhile is rebound.
+    (void) load_and_recover(now);
+    return !fail_closed_;
+}
+
+bool RequestCounter::ledger_has_entry() const {
+    const auto entries = read_ledger(ledger_path());
+    return entries && entries->contains(lic_hash_);
 }
 
 bool RequestCounter::reset(std::chrono::system_clock::time_point now) {
@@ -294,11 +413,17 @@ bool RequestCounter::reset(std::chrono::system_clock::time_point now) {
     window_start_unix_ = now_unix;
     last_load_ = CounterLoad::Ok;
     fail_closed_ = false;
-    return write_atomic();
+    if (!write_atomic()) {
+        // Open with the reset in memory; the next successful write persists
+        // it, and until then the refusal says why.
+        last_load_ = CounterLoad::IoError;
+        return false;
+    }
+    return true;
 }
 
 bool RequestCounter::consume(std::chrono::system_clock::time_point now, int64_t n) {
-    if (fail_closed_) return false;
+    if (!reopen(now)) return false;
     if (n <= 0) return true;
 
     // Anti-rollback check on every call: if the clock moved backwards
@@ -328,8 +453,11 @@ bool RequestCounter::consume(std::chrono::system_clock::time_point now, int64_t 
     if (limit_ > 0) {
         if (!write_atomic()) {
             // Roll back the in-memory bump so the user isn't silently
-            // charged slots we failed to persist.
+            // charged slots we failed to persist, and say why: the state
+            // directory refused the write, the limit was not reached.  The
+            // counter stays open, so the next request tries again.
             used_ -= n;
+            last_load_ = CounterLoad::IoError;
             return false;
         }
     }
@@ -337,7 +465,10 @@ bool RequestCounter::consume(std::chrono::system_clock::time_point now, int64_t 
 }
 
 bool RequestCounter::refund(std::chrono::system_clock::time_point now, int64_t n) {
-    if (fail_closed_) return false;
+    // A slot reserved before a clock rollback is given back once the clock
+    // has caught up: the reload takes `used` from the file, which still
+    // holds the reservation.
+    if (!reopen(now)) return false;
     if (n <= 0) return true;
     const int64_t now_unix = std::chrono::duration_cast<std::chrono::seconds>(
         now.time_since_epoch()).count();
@@ -350,6 +481,7 @@ bool RequestCounter::refund(std::chrono::system_clock::time_point now, int64_t n
     if (limit_ > 0 && used_ != before) {
         if (!write_atomic()) {
             used_ = before;
+            last_load_ = CounterLoad::IoError;
             return false;
         }
     }
@@ -357,10 +489,21 @@ bool RequestCounter::refund(std::chrono::system_clock::time_point now, int64_t n
 }
 
 bool RequestCounter::refresh(std::chrono::system_clock::time_point now) {
-    if (fail_closed_) return false;
+    // The status poll lifts a rollback that is over as well, so
+    // /license/status stops reporting clock_rollback without waiting for a
+    // request.
+    if (!reopen(now)) return false;
     const int64_t now_unix = std::chrono::duration_cast<std::chrono::seconds>(
         now.time_since_epoch()).count();
-    if (!advance_window_if_needed(now_unix)) return false;
+    if (!advance_window_if_needed(now_unix)) {
+        // A refusal for a failed write lifts on the status poll too, as soon
+        // as the state directory takes writes again — not only on the next
+        // request (a trial never writes here otherwise).
+        if (last_load_ == CounterLoad::IoError && limit_ > 0) {
+            (void)write_atomic();
+        }
+        return false;
+    }
     last_seen_unix_ = std::max(now_unix, last_seen_unix_);
     (void)write_atomic();   // best-effort; an IO failure surfaces on consume()
     return true;
@@ -377,15 +520,20 @@ bool RequestCounter::write_atomic() {
     std::error_code ec;
     fs::create_directories(path_.parent_path(), ec);  // best-effort
 
+    // The issue date only for a real .lic: the trial counter keeps the
+    // five-field format older builds can still verify.
+    const std::optional<int64_t> issued =
+        lic_issued_unix_ > 0 ? std::optional<int64_t>(lic_issued_unix_) : std::nullopt;
     const std::string canon =
         canonical_protected(used_, last_seen_unix_, window_start_unix_,
-                            limit_, lic_hash_);
+                            limit_, lic_hash_, issued);
     json j;
     j["used"]              = used_;
     j["last_seen_unix"]    = last_seen_unix_;
     j["window_start_unix"] = window_start_unix_;
     j["limit"]             = limit_;
     j["lic_hash"]          = lic_hash_;
+    if (issued) j["lic_issued_unix"] = *issued;
     j["hmac"]              = hmac_sha256_hex(canon);
     const std::string body = j.dump();
 
@@ -400,6 +548,11 @@ bool RequestCounter::write_atomic() {
     // would read as Tampered at the next start and lock a licensed install for good.
     if (!durable_write_file(tmp, body)) return false;
     if (!durable_replace(tmp, path_)) return false;
+    // The state directory takes writes again: a refusal reported for an
+    // earlier failed write is over.
+    if (last_load_ == CounterLoad::IoError && !fail_closed_) {
+        last_load_ = CounterLoad::Ok;
+    }
     ledger_upsert();
     return true;
 }
@@ -474,11 +627,13 @@ bool RequestCounter::restore_from_ledger(std::chrono::system_clock::time_point n
     fail_closed_ = false;
     ledger_cache_.reset();   // re-read the verified ledger on the next write
     if (!write_atomic()) {
-        // Could not persist the restored state: stay closed rather than count
-        // requests we cannot record.
-        fail_closed_ = true;
-        last_load_   = CounterLoad::IoError;
-        return false;
+        // Could not persist the restored state.  It used to fail closed here
+        // until a restart, even after the disk took writes again, and callers
+        // read the false as "no entry" and reset a known tally.  The tally is
+        // right, only not on disk yet: stay open with IoError like a failed
+        // consume() — consume() and refund() count nothing without a
+        // successful write, and the first one persists the restored state.
+        last_load_ = CounterLoad::IoError;
     }
     return true;
 }

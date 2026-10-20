@@ -213,6 +213,14 @@ static server_http_res_ptr license_denied_response(const visio::license::Decisio
         case DenyReason::Expired:
             msg = "License expired: renew the license and activate again.";
             break;
+        case DenyReason::CounterIoError:
+            msg = "The license request counter could not be saved: the license state directory is full or not writable. "
+                  "Requests are refused until it can be written again (see the server log for the path).";
+            break;
+        case DenyReason::ClockRollback:
+            msg = "The system clock is behind the last recorded request. Requests are refused until the clock "
+                  "catches up again; correct the clock (NTP) if it is wrong.";
+            break;
         default:
             msg = std::string("License check refused the request: ") + deny_reason_label(d.reason);
             break;

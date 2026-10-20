@@ -32,7 +32,7 @@ variables:
 
   # Number of inference requests the :release image serves before it asks
   # for activation (see build_llama_dual_release below and docker-dual/Dockerfile).
-  TRIAL_LIMIT: "50"
+  TRIAL_LIMIT: "1000"
 
 stages:
   - build

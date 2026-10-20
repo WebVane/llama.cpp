@@ -47,10 +47,18 @@
 				</Alert.Title>
 
 				<Alert.Description>
-					{#if status.mode === 'trial'}
+					<!-- only a reached limit is "used up": a trial is also refused for a
+					     counter that cannot be saved or a clock that went back -->
+					{#if status.mode === 'trial' && status.reason === 'request_limit_reached'}
 						The trial budget of {status.limit} requests is used up. Activate a license to continue.
 					{:else if status.status === 'expired'}
 						The license has expired. Renew it and activate again.
+					{:else if status.reason === 'counter_io_error'}
+						The request counter cannot be saved: the license state directory is full or not
+						writable. Requests are refused until it can be written again.
+					{:else if status.reason === 'clock_rollback'}
+						The system clock is behind the last recorded request. Requests are refused until the
+						clock catches up.
 					{:else}
 						Requests are refused{status.reason ? ` (${status.reason})` : ''}. Activate a license to
 						continue.

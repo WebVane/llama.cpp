@@ -66,6 +66,13 @@ std::optional<std::string> identity_mismatch(const License& L,
     return std::nullopt;
 }
 
+// issuedAt as the counter records it (unix seconds) — what tells a renewed
+// .lic from a swap back to an older one, see RequestCounter.h.
+int64_t unix_seconds(std::chrono::system_clock::time_point tp) {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        tp.time_since_epoch()).count();
+}
+
 // Sentinel lic_hash for trial mode — stable per (product), so trial
 // counters survive process restarts even though no actual .lic exists.
 std::string trial_lic_hash(std::string_view product) {
@@ -106,6 +113,7 @@ const char* deny_reason_label(DenyReason r) noexcept {
         case DenyReason::ProductMismatch:     return "product_mismatch";
         case DenyReason::ClientMismatch:      return "client_mismatch";
         case DenyReason::TokenInvalid:        return "token_invalid";
+        case DenyReason::CounterIoError:      return "counter_io_error";
     }
     return "unknown";
 }
@@ -129,6 +137,17 @@ std::filesystem::path platform_default_state_dir() {
 }
 
 }  // namespace
+
+int64_t effective_trial_limit(int64_t cap, const char* env) noexcept {
+    if (!env || !*env) return cap;
+    int64_t v = cap;
+    try {
+        v = std::stoll(env);
+    } catch (...) {
+        return cap;   // not a number / out of range — the ceiling stands
+    }
+    return v < cap ? v : cap;
+}
 
 Config Config::from_defaults() {
     Config c;
@@ -161,11 +180,31 @@ Config Config::from_defaults() {
     c.lic_path = c.state_dir / "license.lic";
     c.counter_path = c.state_dir / "counter.dat";
     c.token_bundle_path = c.state_dir / "tokens.json";
-    if (const char* tl = std::getenv("PROVISION_LICENSE_TRIAL_LIMIT"); tl && *tl) {
-        try { c.trial_limit = std::stoll(tl); } catch (...) {}
-    } else {
+    // Trial cap.  The compiled PROVISION_TRIAL_LIMIT is the ceiling and the
+    // env override may only lower it (effective_trial_limit).  It used to
+    // replace the ceiling outright, so PROVISION_LICENSE_TRIAL_LIMIT=9000000000
+    // on a trial image was an unlimited licence with no .lic, keyring or
+    // server — and revived an exhausted trial without touching the signed
+    // counter file.  A build without the define has no ceiling to lower, so
+    // the env is ignored there and the Config default stands (Trial mode is
+    // only reachable through PROVISION_LICENSE_MODE=trial on such a build).
 #ifdef PROVISION_TRIAL_LIMIT
-        c.trial_limit = PROVISION_TRIAL_LIMIT;
+    c.trial_limit = PROVISION_TRIAL_LIMIT;
+#endif
+    if (const char* tl = std::getenv("PROVISION_LICENSE_TRIAL_LIMIT"); tl && *tl) {
+#ifdef PROVISION_TRIAL_LIMIT
+        const int64_t eff = effective_trial_limit(c.trial_limit, tl);
+        if (eff == c.trial_limit) {
+            LOG_WRN("[license] PROVISION_LICENSE_TRIAL_LIMIT='%s' does not lower the compiled trial cap %lld - cap stands\n",
+                    tl, (long long) c.trial_limit);
+        } else {
+            LOG_INF("[license] PROVISION_LICENSE_TRIAL_LIMIT lowers the trial cap %lld -> %lld\n",
+                    (long long) c.trial_limit, (long long) eff);
+        }
+        c.trial_limit = eff;
+#else
+        LOG_WRN("[license] PROVISION_LICENSE_TRIAL_LIMIT='%s' ignored: not a trial build (no compiled cap to lower); trial_limit stays %lld\n",
+                tl, (long long) c.trial_limit);
 #endif
     }
     if (const char* g = std::getenv("PROVISION_LICENSE_REQUIRE_STABLE_CPU_ID");
@@ -191,6 +230,7 @@ void LicenseLib::reset_for_test() {
     activation_transport_override_.reset();
     now_override_ = nullptr;
     initialised_ = false;
+    counter_io_logged_ = false;
 }
 
 void LicenseLib::set_keyring_for_test(Keyring kr) {
@@ -411,21 +451,47 @@ InitResult LicenseLib::init_offline_or_online(Config cfg, std::string raw_lic) {
         return {false, Mode::None, "failed to canonicalize lic for hash binding"};
     }
     const int64_t limit = L.limits.request_limit.value_or(0);
-    counter_.emplace(cfg.counter_path, *lic_hash, limit);
-    auto status = counter_->load(now());
-    // counter.dat missing or unreadable for the licence that IS installed:
-    // take its tally from the ledger instead of starting it over.  Before
-    // this, deleting counter.dat and restarting handed out a fresh budget.
-    // LicHashMismatch and Rollback deliberately stay fail-closed — the first
-    // is a swap back to another .lic (possibly one the vendor revoked), the
-    // second a clock moved back; neither is something to paper over.
-    if ((status == CounterLoad::FreshState || status == CounterLoad::Tampered ||
-         status == CounterLoad::IoError) &&
-        counter_->restore_from_ledger(now())) {
-        LOG_INF("[license] counter.dat %s - request tally restored from the ledger\n",
-                status == CounterLoad::FreshState ? "missing" : "unreadable");
-        status = CounterLoad::Ok;
+    counter_.emplace(cfg.counter_path, *lic_hash, limit, /*hard_limit*/ false,
+                     unix_seconds(L.issued_at));
+    // load_and_recover() (RequestCounter.h):
+    //   * counter.dat missing or unreadable for the licence that IS installed:
+    //     its tally comes from the ledger instead of starting it over (before
+    //     the ledger, deleting counter.dat and restarting handed out a fresh
+    //     budget);
+    //   * counter.dat bound to ANOTHER .lic: an offline renewal copied into
+    //     place, or the first .lic after a trial, never goes through
+    //     activate() — the only place the counter used to be rebound — so it
+    //     stayed fail-closed and every request got lic_hash_mismatch until
+    //     counter.dat was deleted by hand.  A .lic issued strictly after the
+    //     bound one is such a renewal (its date is signed, so it cannot be
+    //     forged) and is rebound the way activate_impl() does.  The same date
+    //     or an older one is a swap back to another .lic (possibly one the
+    //     vendor revoked) and stays fail-closed.
+    // Rollback stays fail-closed until the clock catches up, then the counter
+    // runs the same recovery by itself.
+    CounterRecovery recovery = CounterRecovery::None;
+    const auto status = counter_->load_and_recover(now(), &recovery);
+    {
+        const auto snap = counter_->snapshot();
+        switch (recovery) {
+            case CounterRecovery::LedgerRestored:
+                LOG_INF("[license] counter.dat missing or unreadable - request tally restored from the ledger (%lld of %lld used)\n",
+                        (long long) snap.used, (long long) snap.limit);
+                break;
+            case CounterRecovery::RenewalRestored:
+                LOG_INF("[license] .lic replaced by a newer one this machine has counted before"
+                        " - request tally restored from the ledger (%lld of %lld used)\n",
+                        (long long) snap.used, (long long) snap.limit);
+                break;
+            case CounterRecovery::RenewalFresh:
+                LOG_INF("[license] .lic replaced by a newer one - request counter rebound, fresh budget (limit=%lld)\n",
+                        (long long) limit);
+                break;
+            case CounterRecovery::None:
+                break;
+        }
     }
+    note_counter_io();
     if (status != CounterLoad::Ok && status != CounterLoad::FreshState) {
         // load() leaves the counter fail-closed; that's surfaced through
         // authorize_request().  We still treat init as "ok" so the
@@ -451,7 +517,18 @@ InitResult LicenseLib::init_trial(Config cfg) {
             : cfg.counter_path;
     counter_.emplace(trial_path, trial_lic_hash(cfg.product), cfg.trial_limit,
                      /*hard_limit*/ true);
-    const auto status = counter_->load(now());
+    // The same recovery as a licence: a trial counter.dat that is missing or
+    // unreadable takes its tally from the ledger.  Before, deleting
+    // counter.dat alone (the ledger kept the trial's used=N) started an
+    // exhausted trial over.
+    CounterRecovery recovery = CounterRecovery::None;
+    const auto status = counter_->load_and_recover(now(), &recovery);
+    if (recovery == CounterRecovery::LedgerRestored) {
+        const auto snap = counter_->snapshot();
+        LOG_INF("[license] trial counter.dat missing or unreadable - tally restored from the ledger (%lld of %lld used)\n",
+                (long long) snap.used, (long long) snap.limit);
+    }
+    note_counter_io();
     if (status != CounterLoad::Ok && status != CounterLoad::FreshState) {
         LOG_WRN("[license] trial counter load status=%d\n", static_cast<int>(status));
     }
@@ -581,7 +658,8 @@ InitResult LicenseLib::activate_impl(std::string_view activation_code,
         return {false, mode_, "failed to canonicalize fresh .lic for hash binding"};
     }
     const int64_t limit = result.lic->limits.request_limit.value_or(0);
-    counter_.emplace(cfg_.counter_path, *lic_hash, limit);
+    counter_.emplace(cfg_.counter_path, *lic_hash, limit, /*hard_limit*/ false,
+                     unix_seconds(result.lic->issued_at));
     // Re-entering the SAME activation code must not hand out a fresh budget.
     // The License Server answers a repeat of one code from one machine with the
     // IDENTICAL .lic — "тот же fingerprint → идемпотентно тот же .lic"
@@ -657,13 +735,26 @@ Decision LicenseLib::authorize_request(int64_t units) {
         }
     };
 
-    auto reason_from_counter = [&](CounterLoad cl) {
-        switch (cl) {
+    // Why consume() refused.  A failed write of counter.dat (disk full,
+    // read-only state dir) used to fall into the default and reach the
+    // client as request_limit_reached with used < limit, sending operators
+    // after a quota problem.  IoError is now its own reason — unless the
+    // batch really does not fit, which is the answer whatever the disk did.
+    auto refusal_reason = [&](int64_t want) {
+        switch (counter_->last_load_status()) {
             case CounterLoad::Tampered:        return DenyReason::TamperedCounter;
             case CounterLoad::Rollback:        return DenyReason::ClockRollback;
             case CounterLoad::LicHashMismatch: return DenyReason::LicHashMismatch;
+            case CounterLoad::IoError:
+                if (d.limit > 0 && d.used + want > d.limit) return DenyReason::RequestLimitReached;
+                return DenyReason::CounterIoError;
             default:                            return DenyReason::RequestLimitReached;
         }
+    };
+    auto consume_logged = [&](int64_t want) {
+        const bool ok = counter_->consume(now, want);
+        note_counter_io();
+        return ok;
     };
 
     switch (mode_) {
@@ -676,10 +767,10 @@ Decision LicenseLib::authorize_request(int64_t units) {
             return d;
         case Mode::Trial: {
             if (!counter_) { d.reason = DenyReason::NotInitialised; return d; }
-            const bool ok = counter_->consume(now, units);
+            const bool ok = consume_logged(units);
             fill_from_counter();
             if (!ok) {
-                d.reason = reason_from_counter(counter_->last_load_status());
+                d.reason = refusal_reason(units);
             } else {
                 d.allow = true;
             }
@@ -700,10 +791,10 @@ Decision LicenseLib::authorize_request(int64_t units) {
             }
             // Counter (only when a positive limit exists).
             if (counter_ && counter_->snapshot().limit > 0) {
-                const bool ok = counter_->consume(now, units);
+                const bool ok = consume_logged(units);
                 fill_from_counter();
                 if (!ok) {
-                    d.reason = reason_from_counter(counter_->last_load_status());
+                    d.reason = refusal_reason(units);
                     return d;
                 }
             } else {
@@ -720,18 +811,34 @@ Decision LicenseLib::authorize_request(int64_t units) {
 bool LicenseLib::refund_request(int64_t units) {
     std::lock_guard<std::shared_mutex> lk(mu_);
     if (!initialised_ || !counter_) return true;
+    bool ok = true;
     switch (mode_) {
         case Mode::Trial:
-            return counter_->refund(now(), units);
+            ok = counter_->refund(now(), units);
+            break;
         case Mode::Offline:
         case Mode::Online:
             if (counter_->snapshot().limit > 0) {
-                return counter_->refund(now(), units);
+                ok = counter_->refund(now(), units);
             }
-            return true;
+            break;
         default:
-            return true;
+            break;
     }
+    note_counter_io();
+    return ok;
+}
+
+void LicenseLib::note_counter_io() {
+    const bool io = counter_ && counter_->last_load_status() == CounterLoad::IoError;
+    if (io && !counter_io_logged_) {
+        LOG_ERR("[license] request counter %s could not be read or written (disk full, read-only or unreadable?)"
+                " - counted requests are refused until it can be saved\n",
+                cfg_.counter_path.string().c_str());
+    } else if (!io && counter_io_logged_) {
+        LOG_INF("[license] request counter %s is written again\n", cfg_.counter_path.string().c_str());
+    }
+    counter_io_logged_ = io;
 }
 
 Decision LicenseLib::check_license() {
@@ -758,6 +865,7 @@ Decision LicenseLib::check_license() {
         // after the window had reset, because only consume() advanced the
         // window and the pre-check never let a request reach consume().
         (void)counter_->refresh(now);
+        note_counter_io();
         auto s = counter_->snapshot();
         d.used = s.used;
         d.limit = s.limit;
@@ -777,11 +885,20 @@ Decision LicenseLib::check_license() {
         }
     }
     if (counter_) {
+        // refresh() above already lifted a clock rollback that is over, so a
+        // Rollback still seen here is current.
         const auto cl = counter_->last_load_status();
         if (cl == CounterLoad::Tampered)        { d.reason = DenyReason::TamperedCounter;  return d; }
         if (cl == CounterLoad::Rollback)        { d.reason = DenyReason::ClockRollback;    return d; }
         if (cl == CounterLoad::LicHashMismatch) { d.reason = DenyReason::LicHashMismatch;  return d; }
         if (d.limit > 0 && d.used >= d.limit)   { d.reason = DenyReason::RequestLimitReached; return d; }
+        // The last write of counter.dat failed (or the file cannot be read):
+        // the next request is refused unless the disk takes writes again.
+        // Only a counted mode writes, so an unlimited licence never shows it.
+        if (cl == CounterLoad::IoError && (mode_ == Mode::Trial || d.limit > 0)) {
+            d.reason = DenyReason::CounterIoError;
+            return d;
+        }
     }
     if (mode_ == Mode::Token) {
         d.reason = DenyReason::TokenInvalid;
