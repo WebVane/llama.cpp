@@ -9,10 +9,14 @@ endpoint:
 | `qwen2.5-chat`                                | chat       | `Qwen2.5-7B-Instruct-Q5_K_M.gguf` (~5.4 GB)     |
 | `gte-qwen2-embed`                             | embeddings | `gte-Qwen2-1.5B-instruct-Q8_0.gguf` (~1.7 GB)   |
 
-Models are **not** baked into the image &mdash; the runtime expects them in
-`/models/` (volume mount). The router uses
+Models are **not** baked into any image, `:release` included &mdash; the
+runtime expects them in `/models/` (volume mount), or they are added at run
+time from the admin panel (section 8). The router uses
 [`--models-preset`](../tools/server/README.md#using-multiple-models) plus the
-`models.ini` shipped in this directory.
+`models.ini` shipped in this directory. A preset model whose file is missing
+is left out at startup (the container log names it:
+`[entrypoint] warning: model "qwen2.5-chat" is not offered: ... not found`),
+so without the mount the server starts with no model at all.
 
 ## Files
 
@@ -105,7 +109,7 @@ docker build -f docker-dual/Dockerfile \
     -t llama-dual .
 ```
 
-### c) trial build (N requests, then activation; self-contained)
+### c) trial build (N requests, then activation)
 
 Pass `--build-arg TRIAL=1` to compile the license subsystem (shared with
 `provision_ocr_server`, see `src/license/README.md`) into the image with the
@@ -113,9 +117,10 @@ trial fallback: the server serves `TRIAL_LIMIT` **inference** requests (web
 UI and API alike), then refuses with HTTP 403 until the product is activated
 with a code from the License Server (product `LLM`).
 
-The trial image is **self-contained** — the two GGUF weights are downloaded
-from HuggingFace at build time and baked into `/models`, so no model mount
-is needed. The trusted keyring is passed as a BuildKit secret so the image
+Like every image it ships **no model weights**: mount the GGUF files the
+preset names into `/models` (section 2), add models from the admin panel
+(section 8), or mount a preset of your own over `/config/models.ini`
+(section 5). The trusted keyring is passed as a BuildKit secret so the image
 can verify the `.lic` it receives on activation:
 
 ```bash
@@ -125,16 +130,22 @@ DOCKER_BUILDKIT=1 docker build -f docker-dual/Dockerfile \
     --secret id=license_keyring,src=./keyring.json \
     -t llama-dual:trial .
 
-# Run it — note: do NOT mount /models, the weights are already inside.
+# Run it with the two default models from ./models (section 2).
 # The license state volume and a STABLE hostname are required: online
 # licenses are bound to (machine-id, hostname), a random container hostname
 # would invalidate the license on every restart.
 docker run -d --name llama-dual-trial --gpus all \
     --hostname llama-dual \
     -p 8080:8080 \
+    -v "$(pwd)/models:/models:ro" \
+    -v "$(pwd)/models-rw:/models-rw" \
     -v llama-license-state:/var/lib/provision-llm \
     llama-dual:trial
 ```
+
+Without the `/models` mount the server starts with no model; models
+downloaded or uploaded in the admin panel land in `./models-rw` (the
+`docker compose` setup of section 8 switches the panel on).
 
 - **Activation**: web UI → Settings → License (or the banner on the chat
   screen) → enter the code; or
@@ -163,11 +174,6 @@ docker run -d --name llama-dual-trial --gpus all \
   (pin the machine identity explicitly).
 - In router mode (the default) the request is counted once in the router
   process; the spawned child instances do not double-count.
-- The weights come from `bartowski/Qwen2.5-7B-Instruct-GGUF` and
-  `second-state/gte-Qwen2-1.5B-instruct-GGUF`. Override
-  `--build-arg TRIAL_CHAT_MODEL_URL=...` / `TRIAL_EMBED_MODEL_URL=...` to pull
-  from an internal mirror instead (the build needs network access to the
-  source). The baked weights add ~7 GB to the image.
 
 In CI the licensed trial image is built by the `build_llama_dual_release`
 job and pushed as a single rolling `:release` tag (only the latest version
@@ -175,8 +181,7 @@ is kept; the previous `:release` image is reused as the build cache). It
 bakes the public k3 key from `src/license/docs/vectors/keyring.json`, which
 matches the test License Server (`license.scan-dev.com`); a different
 License Server needs its own public key there. The unlicensed image comes
-from `build_llama_dual` as `:dev`. The runner needs network egress to the
-weight source.
+from `build_llama_dual` as `:dev`.
 
 ## 4. Try it
 

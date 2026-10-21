@@ -93,6 +93,72 @@ if [[ -n "${MODEL_DEVICES}" ]]; then
     MODELS_CONFIG="${patched}"
 fi
 
+# Preset models whose file is missing.  The image ships no weights: the
+# baked models.ini names the default GGUF files under /models, which exist
+# only when the operator mounts them.  The router would list such a model and
+# fail every load of it, so a section whose `model` file is not there is left
+# out of a patched copy and named on stderr.  Sections that fetch their own
+# model (hf-repo, model-url, docker-repo) and the models added from the admin
+# panel (/models-rw) are not affected.  Like MODEL_DEVICES this is decided once
+# at startup: a file mounted later needs a restart.
+# Values are cut like the preset parser does: at the first ';' or '#', then
+# trimmed; a relative path is resolved from the working directory, as the
+# server does.
+missing=""
+while IFS=$'\t' read -r _sec _path; do
+    if [[ -n "${_sec}" && ! -e "${_path}" ]]; then
+        missing+="${_sec}"$'\n'
+        echo "[entrypoint] warning: model \"${_sec}\" is not offered: ${_path} not found. Mount the file (-v <dir>:/models:ro), add a model in the admin panel, or use a preset of your own (MODELS_CONFIG)." >&2
+    fi
+done < <(awk '
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    function value(s) { sub(/^[^=]*=/, "", s); sub(/[;#].*$/, "", s); return trim(s) }
+    { sub(/\r$/, "") }
+    /^[ \t]*\[[^]]*\][ \t]*([;#].*)?$/ {
+        sec = $0
+        sub(/^[ \t]*\[/, "", sec); sub(/\].*$/, "", sec)
+        sec = trim(sec)
+        if (!(sec in seen)) { seen[sec] = 1; order[++n] = sec }
+        # a repeated header starts the section over, like the preset parser
+        path[sec] = ""; remote[sec] = 0
+        next
+    }
+    sec == "" || sec == "*" { next }
+    /^[ \t]*(model|m|LLAMA_ARG_MODEL)[ \t]*=/ { path[sec] = value($0); next }
+    /^[ \t]*(hf-repo|hf|hfr|LLAMA_ARG_HF_REPO|model-url|mu|LLAMA_ARG_MODEL_URL|docker-repo|dr|LLAMA_ARG_DOCKER_REPO)[ \t]*=/ {
+        if (value($0) != "") remote[sec] = 1
+    }
+    END {
+        for (i = 1; i <= n; i++) {
+            s = order[i]
+            if (path[s] != "" && !remote[s]) printf "%s\t%s\n", s, path[s]
+        }
+    }
+' "${MODELS_CONFIG}" 2>/dev/null || true)
+if [[ -n "${missing}" ]]; then
+    present="/tmp/models.present.ini"
+    if DROP_SECTIONS="${missing}" awk '
+        BEGIN {
+            n = split(ENVIRON["DROP_SECTIONS"], names, "\n")
+            for (i = 1; i <= n; i++) if (names[i] != "") drop[names[i]] = 1
+        }
+        { line = $0; sub(/\r$/, "", line) }
+        line ~ /^[ \t]*\[[^]]*\][ \t]*([;#].*)?$/ {
+            sec = line
+            sub(/^[ \t]*\[/, "", sec); sub(/\].*$/, "", sec)
+            gsub(/^[ \t]+|[ \t]+$/, "", sec)
+            skip = (sec in drop)
+        }
+        !skip { print }
+    ' "${MODELS_CONFIG}" > "${present}" 2>/dev/null; then
+        MODELS_CONFIG="${present}"
+    else
+        echo "[entrypoint] warning: could not write ${present}; the models above stay listed and fail to load" >&2
+    fi
+    unset present
+fi
+unset missing _sec _path
+
 # ---------------------------------------------------------------------------
 # Admin panel support (see docs/provision-admin.md).  The admin layer itself
 # is switched on by docker-compose.yml (PROVISION_ADMIN=1); the model storage

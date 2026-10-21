@@ -46,6 +46,10 @@ param(
     # Wipe the build dir first (use after changing CUDA toolkit / flags).
     [switch] $Clean,
 
+    # Parallel build jobs; 0 = the build tool's default (all cores).  Lower
+    # it on machines with little free RAM: CUDA kernels need ~1-2 GB each.
+    [int] $Jobs = 0,
+
     # Build provision-server with the license subsystem and the trial
     # fallback: the server serves at most -TrialLimit inference requests
     # (web UI and API alike), then refuses with HTTP 403 until the product
@@ -188,7 +192,11 @@ if ($LASTEXITCODE -ne 0) { Fail "CMake configure failed." }
 # Full build (not --target llama-server): GGML_BACKEND_DL needs every
 # backend DLL built, exactly like the docker-dual image.
 Write-Step "Building (this takes a while -- CUDA kernels)"
-& $CMake --build "$BuildDir" --config $Config -j
+if ($Jobs -gt 0) {
+    & $CMake --build "$BuildDir" --config $Config -j $Jobs
+} else {
+    & $CMake --build "$BuildDir" --config $Config -j
+}
 if ($LASTEXITCODE -ne 0) { Fail "Build failed." }
 
 # --- locate build output ---------------------------------------------------

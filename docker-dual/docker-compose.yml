@@ -9,7 +9,10 @@
 #   1. docker login nexus.scan-dev.com:6001          # once per host
 #   2. mkdir -p models models-rw/hf models-rw/local  # next to this file
 #      # then drop Qwen2.5-7B-Instruct-Q5_K_M.gguf and
-#      # gte-Qwen2-1.5B-instruct-Q8_0.gguf into ./models.  models-rw is the
+#      # gte-Qwen2-1.5B-instruct-Q8_0.gguf into ./models -- or leave it
+#      # empty: no image ships weights, a models.ini entry whose file is
+#      # missing is left out at startup, and models are then added from the
+#      # admin panel (http://<host>:8096/#/admin).  models-rw is the
 #      # ONE place for every model added later (downloads in hf/, uploads and
 #      # dropped-in files in local/): this single mount keeps them across a
 #      # recreate.  Create models-rw/* yourself (what Docker or the container

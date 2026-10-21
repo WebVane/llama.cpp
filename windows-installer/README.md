@@ -114,6 +114,13 @@ Override the GPU set if you want a slimmer build:
 .\build-payload.ps1 -CudaArch "61-real;86-real" -Clean
 ```
 
+The build uses all cores by default.  On a machine with little free RAM
+limit the parallel jobs (each CUDA kernel compile needs ~1-2 GB):
+
+```powershell
+.\build-payload.ps1 -Jobs 4
+```
+
 ### Trial build (N requests, then activation)
 
 Pass `-Trial` to produce an evaluation build of `provision-server` with the

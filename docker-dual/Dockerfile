@@ -137,13 +137,8 @@ RUN mkdir -p /out/bin /out/lib && \
 # -----------------------------------------------------------------------------
 FROM ${BASE_CUDA_RUN_CONTAINER} AS runtime
 
-# Re-declared here: build ARGs do not cross stage boundaries.  When TRIAL=1
-# the two GGUF weights are downloaded and baked into /models so the trial
-# image is fully self-contained (no volume mount required).  Override the
-# URLs to pull from an internal mirror instead of HuggingFace.
+# Re-declared here: build ARGs do not cross stage boundaries.
 ARG TRIAL=0
-ARG TRIAL_CHAT_MODEL_URL=https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q5_K_M.gguf
-ARG TRIAL_EMBED_MODEL_URL=https://huggingface.co/second-state/gte-Qwen2-1.5B-instruct-GGUF/resolve/main/gte-Qwen2-1.5B-instruct-Q8_0.gguf
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
@@ -169,27 +164,21 @@ COPY docker-dual/models.ini    /config/models.ini
 COPY docker-dual/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# TRIAL only: bake the GGUF weights into /models so the image is fully
-# self-contained (the production image keeps /models empty and expects a
-# volume mount).  Filenames must match the paths in models.ini.  The trial
-# also drops the per-model `device = CUDAn` pins from the baked preset: it
-# runs on unknown hardware, so both models use whatever GPU(s) are visible
-# (set MODEL_DEVICES at run time to pin them).  This is a
-# large (~7 GB) layer; with --cache-from it is reused across rebuilds as
-# long as the URLs are unchanged.
+# No model weights in the image, TRIAL included: /models stays empty.  Models
+# come from a /models mount (the files models.ini names), from the admin panel
+# (downloads and uploads into /models-rw), or from a preset mounted over
+# /config/models.ini.  A preset model whose file is missing is left out at
+# startup (see entrypoint.sh), so the image also starts with no model at all.
+# The trial drops the per-model `device = CUDAn` pins from the baked preset:
+# it runs on unknown hardware, so both models use whatever GPU(s) are visible
+# (set MODEL_DEVICES at run time to pin them).
 # /models-rw is the one root for every model file the server writes (hf/:
 # downloads, local/: uploads and dropped-in files); the entrypoint creates
 # it as well when it is missing, so the layout exists with or without a
 # mount there (see the VOLUME note below).
 RUN mkdir -p /models /models-rw/hf /models-rw/local && \
     if [ "${TRIAL}" = "1" ]; then \
-        echo "*** TRIAL: baking weights into /models ***" && \
-        sed -i "/^device[[:space:]]*=/d" /config/models.ini && \
-        curl -fSL --retry 3 --retry-delay 5 \
-            -o /models/Qwen2.5-7B-Instruct-Q5_K_M.gguf "${TRIAL_CHAT_MODEL_URL}" && \
-        curl -fSL --retry 3 --retry-delay 5 \
-            -o /models/gte-Qwen2-1.5B-instruct-Q8_0.gguf "${TRIAL_EMBED_MODEL_URL}" && \
-        ls -lh /models; \
+        sed -i "/^device[[:space:]]*=/d" /config/models.ini; \
     fi
 
 ENV LD_LIBRARY_PATH=/app:${LD_LIBRARY_PATH}
@@ -211,10 +200,9 @@ ENV PROVISION_LICENSE_STATE_DIR=/var/lib/provision-llm
 WORKDIR /app
 
 EXPOSE 8080
-# No VOLUME ["/models"] on purpose: the production image expects an explicit
-# bind mount (-v ./models:/models, see docker-compose.yml), and the trial
-# image already has the weights baked into /models -- declaring a volume
-# would make every `docker run` copy the ~7 GB into a throwaway anon volume.
+# No VOLUME ["/models"] on purpose: the models there come from an explicit
+# bind mount (-v ./models:/models:ro, see docker-compose.yml); an anonymous
+# volume would only hide that the mount is missing.
 # No VOLUME ["/models-rw"] either: an anonymous volume would hide the models
 # the admin panel downloads and uploads in /var/lib/docker/volumes, silence
 # the "not mounted" warning of the entrypoint and of the panel, and vanish
