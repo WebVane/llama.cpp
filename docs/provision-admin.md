@@ -1124,7 +1124,7 @@ server records its PCI bus id. The row then reports:
 The Settings dialog checks the values while you edit them, about 1.5 seconds after the
 last change and when the dialog opens.
 
-**Checked by llama.cpp.** The server starts a short helper process of its own binary
+**Checked by Provision LLM Engine.** The server starts a short helper process of its own binary
 with exactly the arguments the model would get with the values in the dialog. The
 helper uses llama.cpp's own fit machinery (the one behind `--fit` and
 `llama-fit-params`): it builds the model and its context without allocating the
@@ -3507,7 +3507,7 @@ instead of the drop zone (`upload` in `GET /admin/status`, [12.1](#121-get-admin
    continue ([16.6](#166-resuming)).
 5. **Checks.** "Computing the SHA-256..." (only after a restart of the server: otherwise
    the SHA-256 is computed while the file is received), "Reading the files..." (the
-   classification), "Loading the model metadata with llama.cpp..." (the load check), or
+   classification), "Loading the model metadata with Provision LLM Engine..." (the load check), or
    "Waiting for another check to finish...". The list of files shows "header checked"
    with the architecture and role of each file.
 6. **Result.**

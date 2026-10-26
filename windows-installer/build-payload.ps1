@@ -2,7 +2,8 @@
 .SYNOPSIS
     Builds a universal llama-server (CUDA + Vulkan + CPU) from this checkout
     and assembles the Inno Setup payload: exe + all runtime DLLs + models.ini
-    + launcher + models.
+    + launcher.  No model weights: the installed server starts without models
+    and they are added from the admin panel or models.ini (see README.md).
 
 .DESCRIPTION
     Windows port of docker-dual's build stage, made universal:
@@ -27,7 +28,7 @@
       compiler).  The Vulkan *loader* on target machines comes from the
       GPU driver -- nothing extra to bundle.
     - CMake 3.24+ (on PATH or bundled with Visual Studio)
-    - GGUF models placed in windows-installer\models\ (see README.md)
+    - git and network access at configure time (BoringSSL is fetched)
 
 .EXAMPLE
     pwsh -ExecutionPolicy Bypass -File .\build-payload.ps1
@@ -81,7 +82,6 @@ $ScriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot   = Resolve-Path (Join-Path $ScriptDir "..")
 $BuildDir   = Join-Path $RepoRoot "build-win-cuda"
 $PayloadDir = Join-Path $ScriptDir "payload"
-$ModelsSrc  = Join-Path $ScriptDir "models"
 
 function Write-Step($msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
 function Fail($msg) { Write-Host "ERROR: $msg" -ForegroundColor Red; exit 1 }
@@ -149,10 +149,9 @@ if ($Clean -and (Test-Path $BuildDir)) {
     Remove-Item -Recurse -Force $BuildDir
 }
 
-# Trial build: license subsystem + trial fallback, and bundle BoringSSL so
-# the libcrypto it needs (SHA-256 / HMAC / Ed25519) and TLS for the
-# https:// activation URL are always present (statically linked -- no extra
-# DLL to ship) even on machines without OpenSSL.
+# Trial build: license subsystem + trial fallback.  The libcrypto it needs
+# (SHA-256 / HMAC / Ed25519) and TLS for the https:// activation URL come from
+# BoringSSL, which every build bundles (see the configure step below).
 $TrialArgs = @()
 if ($Trial) {
     Write-Host "  TRIAL build: $TrialLimit requests, then activation (product $LicenseProduct)" -ForegroundColor Yellow
@@ -160,8 +159,7 @@ if ($Trial) {
         "-DLLAMA_SERVER_TRIAL=ON",
         "-DLLAMA_SERVER_TRIAL_LIMIT=$TrialLimit",
         "-DLLAMA_SERVER_LICENSE_PRODUCT=$LicenseProduct",
-        "-DLLAMA_SERVER_LICENSE_ACTIVATION_URL=$LicenseActivationUrl",
-        "-DLLAMA_BUILD_BORINGSSL=ON"
+        "-DLLAMA_SERVER_LICENSE_ACTIVATION_URL=$LicenseActivationUrl"
     )
     if ($LicenseKeyringJson) {
         if (-not (Test-Path $LicenseKeyringJson)) { Fail "License keyring not found: $LicenseKeyringJson" }
@@ -172,6 +170,9 @@ if ($Trial) {
     }
 }
 
+# BoringSSL is statically linked into every build (no extra DLL, no system
+# OpenSSL needed): the installed server ships without models, and the admin
+# panel downloads them from Hugging Face over https.
 Write-Step "Configuring (CMake)"
 & $CMake -B "$BuildDir" -S "$RepoRoot" `
     -DCMAKE_BUILD_TYPE="$Config" `
@@ -186,6 +187,7 @@ Write-Step "Configuring (CMake)"
     -DLLAMA_BUILD_EXAMPLES=OFF `
     -DLLAMA_BUILD_UI=ON `
     -DLLAMA_USE_PREBUILT_UI=OFF `
+    -DLLAMA_BUILD_BORINGSSL=ON `
     @TrialArgs
 if ($LASTEXITCODE -ne 0) { Fail "CMake configure failed." }
 
@@ -210,7 +212,6 @@ Write-Host "  build output: $binDir"
 
 if (Test-Path $PayloadDir) { Remove-Item -Recurse -Force $PayloadDir }
 New-Item -ItemType Directory -Path $PayloadDir | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $PayloadDir "models") | Out-Null
 
 # 1. provision-server.exe + everything ggml/provision built next to it (*.dll)
 Copy-Item $exe.FullName $PayloadDir
@@ -227,10 +228,39 @@ foreach ($pat in $cudaDlls) {
     $hit | ForEach-Object { Copy-Item $_.FullName $PayloadDir }
 }
 
-# 3. config + launcher + webui shortcut + brand icon (shortcut icon)
+# 3. Visual C++ runtime, app-local: every ggml/llama DLL links MSVCP140 and
+#    VCRUNTIME140(_1), the CPU backends VCOMP140 (OpenMP).  A clean Windows has
+#    none of them, and an older system copy (vc_redist < 14.40) crashes binaries
+#    from a newer toolset; next to the exe they win over the system copy.  The
+#    version is the one Visual Studio deploys for its default toolset.
+$vcRuntimeDirs = @()
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path $vswhere) {
+    $vsRoot = & $vswhere -latest -products * -property installationPath
+    if ($vsRoot) {
+        $redistVerFile = Join-Path $vsRoot "VC\Auxiliary\Build\Microsoft.VCRedistVersion.default.txt"
+        if (Test-Path $redistVerFile) {
+            $redistVer = (Get-Content $redistVerFile -TotalCount 1).Trim()
+            $redistX64 = Join-Path $vsRoot "VC\Redist\MSVC\$redistVer\x64"
+            $vcRuntimeDirs = @(Get-ChildItem -Path $redistX64 -Directory -ErrorAction SilentlyContinue |
+                               Where-Object { $_.Name -match '^Microsoft\.VC\d+\.(CRT|OpenMP)$' })
+        }
+    }
+}
+if ($vcRuntimeDirs.Count -lt 2) {
+    Fail "Visual C++ runtime DLLs (VC\Redist\MSVC\<ver>\x64\Microsoft.VC14x.CRT and .OpenMP) not found in the Visual Studio install."
+}
+foreach ($dir in $vcRuntimeDirs) {
+    Write-Host "  VC runtime: $($dir.FullName)"
+    Get-ChildItem -Path $dir.FullName -Filter *.dll | ForEach-Object { Copy-Item $_.FullName $PayloadDir }
+}
+
+# 4. config + launcher (+ its preset filter) + webui/admin shortcuts + brand icon
 Copy-Item (Join-Path $ScriptDir "models.ini")    $PayloadDir
 Copy-Item (Join-Path $ScriptDir "ProvisionLLM_launcher.bat")  $PayloadDir
+Copy-Item (Join-Path $ScriptDir "prepare-preset.ps1") $PayloadDir
 Copy-Item (Join-Path $ScriptDir "Open-WebUI.url") $PayloadDir
+Copy-Item (Join-Path $ScriptDir "Open-Admin.url") $PayloadDir
 $icoSrc = Join-Path $ScriptDir "favicon.ico"
 if (Test-Path $icoSrc) {
     Copy-Item $icoSrc $PayloadDir
@@ -238,31 +268,9 @@ if (Test-Path $icoSrc) {
     Write-Host "  WARN: favicon.ico missing -- shortcut icon will fall back" -ForegroundColor Yellow
 }
 
-# 4. models (bundled inside the install). Optional at build time -- if absent
-#    the installer just won't contain them; warn loudly.
-$expected = @(
-    "Qwen2.5-7B-Instruct-Q5_K_M.gguf",
-    "gte-Qwen2-1.5B-instruct-Q8_0.gguf"
-)
-$missing = @()
-foreach ($m in $expected) {
-    $src = Join-Path $ModelsSrc $m
-    if (Test-Path $src) {
-        Write-Host "  bundling model: $m"
-        Copy-Item $src (Join-Path $PayloadDir "models")
-    } else {
-        $missing += $m
-    }
-}
-
 # --- summary ---------------------------------------------------------------
 Write-Step "Done"
 $size = (Get-ChildItem -Recurse $PayloadDir | Measure-Object Length -Sum).Sum
 Write-Host ("  payload: {0}  ({1:N1} GB)" -f $PayloadDir, ($size / 1GB))
-if ($missing.Count -gt 0) {
-    Write-Host "  WARNING: models NOT bundled (missing in $ModelsSrc):" -ForegroundColor Yellow
-    $missing | ForEach-Object { Write-Host "    - $_" -ForegroundColor Yellow }
-    Write-Host "  See README.md for download links, drop them in, rerun." -ForegroundColor Yellow
-}
 Write-Host "`nNext: compile the installer with Inno Setup:" -ForegroundColor Green
 Write-Host '  & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" .\llama-dual.iss' -ForegroundColor Green

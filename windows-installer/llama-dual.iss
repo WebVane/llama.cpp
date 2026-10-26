@@ -1,6 +1,9 @@
 ; Inno Setup script for Provision LLM Engine -- Windows port of docker-dual.
 ; Bundles llama-server (CUDA+Vulkan), all runtime DLLs, models.ini and the
-; two GGUF models into a single installer.  Compile with:
+; launcher into a single Setup.exe.  No model weights: the installed server
+; starts without models; they are added from the admin panel, dropped into
+; %ProgramData%\ProvisionLLM\models\local, or named in models.ini.
+; Compile with:
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" llama-dual.iss
 ; Requires the payload\ folder produced by build-payload.ps1.
 
@@ -32,25 +35,16 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
-; Models live in Program Files -> needs elevation.
+; Program Files and %ProgramData% -> needs elevation.
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputBaseFilename={#OutBaseName}
 SetupIconFile=favicon.ico
-; The bundled models push the total well past the ~4.2 GB hard limit for a
-; single Setup.exe, so split into a Setup.exe + Setup-N.bin slices. All
-; slices must stay in the same folder; running Setup.exe installs
-; everything (models included). 2.1 GB is Inno's max slice size.
-DiskSpanning=yes
-DiskSliceSize=2100000000
-; LZMA2 for the small files; the .gguf entries below are marked
-; nocompression (already-quantised weights barely shrink and would make
-; compile take forever). Solid off so nocompression actually applies.
+; No models inside, so one Setup.exe (no disk spanning, no .bin slices).
 Compression=lzma2/normal
-SolidCompression=no
+SolidCompression=yes
 WizardStyle=modern
-; ~7 GB of models -> make the space requirement honest in the UI.
 DirExistsWarning=no
 UninstallDisplayName={#MyAppName}
 
@@ -61,13 +55,24 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[Dirs]
+; Model storage, shared by every account that runs the launcher and kept on
+; uninstall (downloaded models can be many GB): models\ holds the files
+; models.ini names, hf\ the admin panel downloads (LLAMA_CACHE), local\ the
+; uploads and dropped-in files (--models-dir).  The license state and the
+; admin state (admin\, which the server locks down itself) live next to it.
+Name: "{commonappdata}\ProvisionLLM\models"; Permissions: users-modify; Flags: uninsneveruninstall
+Name: "{commonappdata}\ProvisionLLM\models\hf"; Permissions: users-modify; Flags: uninsneveruninstall
+Name: "{commonappdata}\ProvisionLLM\models\local"; Permissions: users-modify; Flags: uninsneveruninstall
+
 [Files]
-; Everything except the models: normal compression.
-Source: "payload\*"; DestDir: "{app}"; Excludes: "models\*.gguf"; \
+Source: "payload\*"; DestDir: "{app}"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
-; Models: store without recompression (huge, already compressed).
-Source: "payload\models\*.gguf"; DestDir: "{app}\models"; \
-    Flags: ignoreversion nocompression
+; The preset the server reads: created once, never overwritten or removed, so
+; an upgrade or an uninstall keeps the operator's edits.  The copy in {app}
+; stays the default.
+Source: "payload\models.ini"; DestDir: "{commonappdata}\ProvisionLLM"; \
+    Permissions: users-modify; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
 ; Start-menu shortcut to the launcher (opens a console window with logs).
@@ -75,6 +80,15 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; \
     WorkingDir: "{app}"; IconFilename: "{app}\favicon.ico"
 ; Start-menu shortcut that opens the WebUI in the default browser.
 Name: "{group}\{#MyAppName} WebUI"; Filename: "{app}\Open-WebUI.url"
+; Admin panel (models: download, upload, settings) and its key, which the
+; server generates on its first start.
+Name: "{group}\{#MyAppName} Admin panel"; Filename: "{app}\Open-Admin.url"
+Name: "{group}\{#MyAppName} Admin key"; Filename: "{win}\notepad.exe"; \
+    Parameters: """{commonappdata}\ProvisionLLM\admin\admin.key"""
+; Where to drop .gguf files, and the preset.
+Name: "{group}\{#MyAppName} Models folder"; Filename: "{commonappdata}\ProvisionLLM\models\local"
+Name: "{group}\{#MyAppName} models.ini"; Filename: "{win}\notepad.exe"; \
+    Parameters: """{commonappdata}\ProvisionLLM\models.ini"""
 ; Uninstaller entry.
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 ; Optional desktop icon.
@@ -88,8 +102,9 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Start {#MyAppName} now"; \
     WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent
 
 [UninstallDelete]
-; Remove the build dir and any logs the server may have written; leave
-; nothing behind under {app}.
+; Leave nothing behind under {app} (models\ only exists when an upgrade could
+; not move the files of an older installer, see MoveBundledModels).  The data
+; in %ProgramData%\ProvisionLLM (models, license, admin state) stays.
 Type: filesandordirs; Name: "{app}\models"
 Type: dirifempty; Name: "{app}"
 
@@ -113,4 +128,55 @@ begin
     end;
   end;
   Result := True;
+end;
+
+// Earlier installers shipped the two default models in {app}\models and
+// pointed models.ini there.  The preset now reads them from
+// %ProgramData%\ProvisionLLM\models (same ./models/<file> path: the launcher
+// starts the server in %ProgramData%\ProvisionLLM), so an upgrade moves them
+// over instead of losing them: a rename on the same volume, a copy otherwise.
+// A file of that name already there wins; the old one stays, and the
+// uninstaller removes it with {app}\models.
+procedure MoveBundledModels();
+var
+  SrcDir, DstDir, Src, Dst: String;
+  FindRec: TFindRec;
+begin
+  SrcDir := ExpandConstant('{app}\models');
+  DstDir := ExpandConstant('{commonappdata}\ProvisionLLM\models');
+  if not DirExists(SrcDir) then
+    Exit;
+  if FindFirst(SrcDir + '\*.gguf', FindRec) then
+  begin
+    try
+      repeat
+        if FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+        begin
+          Src := SrcDir + '\' + FindRec.Name;
+          Dst := DstDir + '\' + FindRec.Name;
+          if FileExists(Dst) then
+            Log('Not moving ' + Src + ': ' + Dst + ' exists')
+          else if RenameFile(Src, Dst) then
+            Log('Moved ' + Src + ' to ' + Dst)
+          else if CopyFile(Src, Dst, True) then
+          begin
+            DeleteFile(Src);
+            Log('Copied ' + Src + ' to ' + Dst);
+          end
+          else
+            Log('Could not move ' + Src + ' to ' + Dst);
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  // removes the directory only when nothing is left in it
+  RemoveDir(SrcDir);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    MoveBundledModels();
 end;

@@ -591,7 +591,7 @@
 					error={errors[AdminSettingKey.N_GPU_LAYERS]}
 					field={field(AdminSettingKey.N_GPU_LAYERS)}
 					forId="ms-ngl"
-					help="All puts every layer on the GPU (fastest). Auto lets llama.cpp keep layers on the CPU when the free memory is short. A number puts that many layers on the GPU; the output layer goes first."
+					help="All puts every layer on the GPU (fastest). Auto lets Provision LLM Engine keep layers on the CPU when the free memory is short. A number puts that many layers on the GPU; the output layer goes first."
 					inactiveText={inactiveText(AdminSettingKey.N_GPU_LAYERS)}
 					inheritedText={inherited(AdminSettingKey.N_GPU_LAYERS)}
 					isSet={isSet(AdminSettingKey.N_GPU_LAYERS)}

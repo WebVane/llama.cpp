@@ -3,7 +3,7 @@
   "info": {
     "title": "Provision LLM Engine API",
     "version": "1.0.0",
-    "description": "OpenAI-compatible + native endpoints exposed by the Provision LLM Engine (llama-server). Served by the server itself, so \"Try it out\" runs same-origin (no CORS setup needed). In router mode, send a known model id in the `model` field (e.g. `qwen2.5-chat`, `gte-qwen2-embed`).\n\n**Licensed builds** (image `:release`): endpoints tagged _counted_ are metered by the license subsystem. A request is charged one unit per result it produces (a `prompt` / `input` / `documents` array or `n` > 1 counts per element) and only when a 2xx result is delivered; errors and requests the client abandons are not charged. The trial allows 1000 requests per install; after that, or with no / an expired license, counted endpoints return HTTP 403 with an `error.license` block and `X-License-Mode` / `X-License-Used` / `X-License-Limit` headers until the product is activated via `POST /license/activate`. Endpoints tagged _exempt_ (health, metadata, tokenize, models, slots, `/license/*`) never consume the budget. Unlicensed builds (`:dev`) have no counter and answer 404 on `/license/*`.\n\nMany routes have aliases (legacy / non-`v1` forms); the canonical path is documented and its aliases are listed in the route description.\n\n**Admin API** (`/admin/*`, tag _Admin_): present only when the server runs in router mode with `PROVISION_ADMIN=1` (otherwise these paths answer 404). In the Docker deployment, and with the host nginx site of `deploy/linux/`, the nginx front door forwards `/admin` (and `/cors-proxy`) only for allow-listed client addresses and answers 403 to everyone else. Every endpoint except the `GET /admin/status` probe also needs the admin key in the `X-Admin-Key` header (use **Authorize**). Loading, unloading, downloading and deleting downloaded models keep using the public model routes (`/models`, `/models/load`, `/models/unload`); the settings, the upload of GGUF files (`/admin/models/upload*`) and the deletion of models of the models directory (`/admin/models/delete`) are protected by the admin key. Changes made through `/admin`, refused admin requests, actions of the server itself and some effects of the public model routes are recorded in an activity log (`GET /admin/audit`). Admin endpoints never consume the license budget."
+    "description": "OpenAI-compatible + native endpoints exposed by the Provision LLM Engine (provision-server). Served by the server itself, so \"Try it out\" runs same-origin (no CORS setup needed). In router mode, send a known model id in the `model` field (e.g. `qwen2.5-chat`, `gte-qwen2-embed`).\n\n**Licensed builds** (image `:release`): endpoints tagged _counted_ are metered by the license subsystem. A request is charged one unit per result it produces (a `prompt` / `input` / `documents` array or `n` > 1 counts per element) and only when a 2xx result is delivered; errors and requests the client abandons are not charged. The trial allows 1000 requests per install; after that, or with no / an expired license, counted endpoints return HTTP 403 with an `error.license` block and `X-License-Mode` / `X-License-Used` / `X-License-Limit` headers until the product is activated via `POST /license/activate`. Endpoints tagged _exempt_ (health, metadata, tokenize, models, slots, `/license/*`) never consume the budget. Unlicensed builds (`:dev`) have no counter and answer 404 on `/license/*`.\n\nMany routes have aliases (legacy / non-`v1` forms); the canonical path is documented and its aliases are listed in the route description.\n\n**Admin API** (`/admin/*`, tag _Admin_): present only when the server runs in router mode with `PROVISION_ADMIN=1` (otherwise these paths answer 404). In the Docker deployment, and with the host nginx site of `deploy/linux/`, the nginx front door forwards `/admin` (and `/cors-proxy`) only for allow-listed client addresses and answers 403 to everyone else. Every endpoint except the `GET /admin/status` probe also needs the admin key in the `X-Admin-Key` header (use **Authorize**). Loading, unloading, downloading and deleting downloaded models keep using the public model routes (`/models`, `/models/load`, `/models/unload`); the settings, the upload of GGUF files (`/admin/models/upload*`) and the deletion of models of the models directory (`/admin/models/delete`) are protected by the admin key. Changes made through `/admin`, refused admin requests, actions of the server itself and some effects of the public model routes are recorded in an activity log (`GET /admin/audit`). Admin endpoints never consume the license budget."
   },
   "servers": [
     { "url": "/", "description": "This server" }
@@ -11,7 +11,7 @@
   "tags": [
     { "name": "OpenAI", "description": "OpenAI-compatible routes" },
     { "name": "Anthropic", "description": "Anthropic Messages-compatible routes" },
-    { "name": "Server", "description": "Native llama-server / router routes" },
+    { "name": "Server", "description": "Native provision-server / router routes" },
     { "name": "License", "description": "License status and online activation (licensed builds only, image `:release`)" },
     { "name": "Admin", "description": "Admin API: runtime settings, per-model settings with a fit check, GPU memory, model output tails, diagnostics, storage, download pre-flight, resumable GGUF upload, deletion of models of the models directory and the activity log of admin actions (router mode with `PROVISION_ADMIN=1` only; behind the nginx allow-list in the Docker and host deployments, or the server's own address allow-list `PROVISION_ADMIN_ALLOW_FROM` on a host without nginx)" }
   ],
@@ -57,7 +57,7 @@
       "post": {
         "tags": ["OpenAI"],
         "summary": "Text completion (counted)",
-        "description": "OpenAI-style text completion. Aliases: `/completions`, `/completion` (legacy, llama.cpp-native response shape). **Counted** against the trial budget.",
+        "description": "OpenAI-style text completion. Aliases: `/completions`, `/completion` (legacy, native response shape). **Counted** against the trial budget.",
         "requestBody": {
           "required": true,
           "content": {
@@ -841,8 +841,8 @@
     "/admin/models/settings/check": {
       "post": {
         "tags": ["Admin"],
-        "summary": "Will these settings fit? Dry run by llama.cpp (exempt)",
-        "description": "Runs a short helper process of the server binary with the arguments the model would get with these (unsaved) settings. It uses llama.cpp's own fit machinery: the model and its context are built without allocating the weights, and the need per GPU (model, context, compute) and on the host is reported. The verdict per GPU compares the need plus a 1 GiB margin with the memory `available` there (free now, from the vendor tool or the helper, plus the model's own use if it is running and would be restarted); `verdict` is the worst of them. A model that uses no GPU (a CPU-only server, or `device` `none`) gets the verdict `cpu_only`. One check at a time (409 `check_busy`; 409 `check_stuck` while a stopped helper has not exited), at most 30 s. A result is reused (`cached`) for at most 60 s, while the model's effective arguments, the GPU inventory and the model's state (running or not) are unchanged and the live free memory of its GPUs moved by less than 256 MiB: llama.cpp's fit adapts the values left on auto to the memory free at that moment. `checked_while_running` marks a dry run made while the model was running (its fit saw the model's own memory as used). Nothing is saved. **Exempt** from the trial budget.",
+        "summary": "Will these settings fit? Dry run by Provision LLM Engine (exempt)",
+        "description": "Runs a short helper process of the server binary with the arguments the model would get with these (unsaved) settings. It uses Provision LLM Engine's own fit machinery: the model and its context are built without allocating the weights, and the need per GPU (model, context, compute) and on the host is reported. The verdict per GPU compares the need plus a 1 GiB margin with the memory `available` there (free now, from the vendor tool or the helper, plus the model's own use if it is running and would be restarted); `verdict` is the worst of them. A model that uses no GPU (a CPU-only server, or `device` `none`) gets the verdict `cpu_only`. One check at a time (409 `check_busy`; 409 `check_stuck` while a stopped helper has not exited), at most 30 s. A result is reused (`cached`) for at most 60 s, while the model's effective arguments, the GPU inventory and the model's state (running or not) are unchanged and the live free memory of its GPUs moved by less than 256 MiB: Provision LLM Engine's fit adapts the values left on auto to the memory free at that moment. `checked_while_running` marks a dry run made while the model was running (its fit saw the model's own memory as used). Nothing is saved. **Exempt** from the trial budget.",
         "security": [{ "AdminKey": [] }],
         "requestBody": {
           "required": true,
@@ -855,7 +855,7 @@
         },
         "responses": {
           "200": {
-            "description": "Result of the check; `ok: false` with `error` when llama.cpp could not set the model up",
+            "description": "Result of the check; `ok: false` with `error` when Provision LLM Engine could not set the model up",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/AdminFitCheck" },
@@ -1776,7 +1776,7 @@
           "message": { "type": "string", "description": "The reason in words" },
           "hint": { "type": "string", "description": "What to try" },
           "line": { "type": "string", "description": "The output line the reason comes from" },
-          "hints": { "type": "array", "items": { "type": "string" }, "description": "`memory_tight`: llama.cpp's fit warned that memory is short (`failed to fit params ...`); only a hint, the load often works" }
+          "hints": { "type": "array", "items": { "type": "string" }, "description": "`memory_tight`: Provision LLM Engine's fit warned that memory is short (`failed to fit params ...`); only a hint, the load often works" }
         }
       },
       "AdminFailure": {
@@ -2007,7 +2007,7 @@
       "AdminFitCheck": {
         "type": "object",
         "properties": {
-          "ok": { "type": "boolean", "description": "false = llama.cpp could not set the model up with these settings, see `error`" },
+          "ok": { "type": "boolean", "description": "false = Provision LLM Engine could not set the model up with these settings, see `error`" },
           "model": { "type": "string" },
           "checked_at": { "type": "string", "format": "date-time" },
           "cached": { "type": "boolean", "description": "The result of an earlier check: same model, effective arguments, GPU inventory and running state, at most 60 s old, and the live free memory of its GPUs moved by less than 256 MiB" },
@@ -2046,9 +2046,9 @@
           "host_bytes": { "type": "integer", "format": "int64", "nullable": true },
           "args": { "type": "array", "items": { "type": "string" }, "description": "The command line of the dry run (what the model process would get)" },
           "duration_ms": { "type": "integer", "format": "int64", "description": "How long a new check took (not in a cached answer)" },
-          "n_ctx": { "type": "integer", "nullable": true, "description": "The context llama.cpp's fit chose (tokens)" },
-          "n_gpu_layers": { "type": "integer", "nullable": true, "description": "The GPU layers llama.cpp's fit chose" },
-          "fit": { "type": "string", "nullable": true, "enum": ["success", "failure", "error", "off", null], "description": "Result of llama.cpp's fit (`off`: the fit was switched off for this model)" },
+          "n_ctx": { "type": "integer", "nullable": true, "description": "The context Provision LLM Engine's fit chose (tokens)" },
+          "n_gpu_layers": { "type": "integer", "nullable": true, "description": "The GPU layers Provision LLM Engine's fit chose" },
+          "fit": { "type": "string", "nullable": true, "enum": ["success", "failure", "error", "off", null], "description": "Result of Provision LLM Engine's fit (`off`: the fit was switched off for this model)" },
           "n_ctx_train": { "type": "integer", "nullable": true },
           "n_layer": { "type": "integer", "nullable": true },
           "error": {
@@ -2057,7 +2057,7 @@
             "properties": {
               "code": { "type": "string", "example": "invalid_settings", "description": "`invalid_settings`, `out_of_memory`, `invalid_device`, `model_load_failed`, `device_missing`, `timeout`, `failed` (the helper could not be started), `unsupported`" },
               "message": { "type": "string" },
-              "line": { "type": "string", "description": "The output line of llama.cpp the code comes from" }
+              "line": { "type": "string", "description": "The output line of Provision LLM Engine the code comes from" }
             }
           },
           "warnings": { "type": "array", "items": { "type": "string" } }
@@ -2170,7 +2170,7 @@
               "tools": { "type": "array", "items": { "type": "object" } }
             }
           },
-          "margin": { "type": "integer", "format": "int64", "example": 1073741824, "description": "Safety margin of the fit verdict (1 GiB, as llama.cpp's own fit)" },
+          "margin": { "type": "integer", "format": "int64", "example": 1073741824, "description": "Safety margin of the fit verdict (1 GiB, as Provision LLM Engine's own fit)" },
           "settle_ms": { "type": "integer", "example": 1500 },
           "gpus": { "type": "array", "items": { "$ref": "#/components/schemas/AdminGpu" } },
           "unmatched": { "type": "array", "items": { "type": "object" }, "description": "Rows of the vendor tool without a GPU of the server (e.g. hidden by CUDA_VISIBLE_DEVICES)" },
@@ -2621,7 +2621,7 @@
           "model": { "type": "string", "example": "qwen2.5-chat" },
           "prompt": { "type": "string", "example": "Once upon a time" },
           "max_tokens": { "type": "integer", "description": "OpenAI name; native alias is n_predict" },
-          "n_predict": { "type": "integer", "description": "Native llama.cpp name for max_tokens" },
+          "n_predict": { "type": "integer", "description": "Native Provision LLM Engine name for max_tokens" },
           "temperature": { "type": "number", "default": 0.8 },
           "top_p": { "type": "number", "default": 0.95 },
           "stream": { "type": "boolean", "default": false }

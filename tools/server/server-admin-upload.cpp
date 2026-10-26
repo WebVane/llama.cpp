@@ -4608,7 +4608,7 @@ static void up_work_checks(const std::shared_ptr<up_session> & sp) {
                 // <staging>\<id>\<id>-00001-of-0000N.gguf: two characters less for every character less of the name
                 const long long max_name = std::max<long long>(0, (259 - (long long) plain.size() + 2 * (long long) name.size()) / 2);
                 up_set_ready(sp, "check_failed", { {"code", "path_too_long"}, {"max_name_length", max_name},
-                    {"message", string_format("on Windows llama.cpp loads a split model only from a path of at most 259 "
+                    {"message", string_format("on Windows Provision LLM Engine loads a split model only from a path of at most 259 "
                         "characters, and the upload is checked in %s first: rename it to at most %lld characters, then "
                         "Retry (nothing is uploaded again)", UP_STAGING, max_name)} });
                 return;
@@ -6252,7 +6252,7 @@ static void up_helper_abort(const char * message) {
         {"kind",    kind.empty() ? json(nullptr) : json(kind)},
         {"verdict", "reject"},
         {"code",    kind == "projector" ? "projector_bad_metadata" : "malformed"},
-        {"message", std::string("llama.cpp stopped on this file: ") + (message != nullptr ? message : "abort")},
+        {"message", std::string("Provision LLM Engine stopped on this file: ") + (message != nullptr ? message : "abort")},
     };
     json files = json::array();
     files.push_back(file);
@@ -6475,7 +6475,7 @@ static json up_helper_full_model(const std::string & path) {
         }
         out["verdict"] = "reject";
         out["code"]    = code;
-        out["message"] = "llama.cpp cannot load this model: " + (errors.empty() ? std::string("see the server log") : errors);
+        out["message"] = "Provision LLM Engine cannot load this model: " + (errors.empty() ? std::string("see the server log") : errors);
         return out;
     }
     out["facts"]["n_vocab"] = llama_vocab_n_tokens(llama_model_get_vocab(model));

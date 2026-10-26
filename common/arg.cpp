@@ -957,7 +957,7 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
         throw std::runtime_error(string_format(
             "error: the supplied chat template is not supported: %s%s\n",
             params.chat_template.c_str(),
-            params.use_jinja ? "" : "\nnote: llama.cpp was started without --jinja, we only support commonly used templates"
+            params.use_jinja ? "" : "\nnote: Provision LLM Engine was started without --jinja, we only support commonly used templates"
         ));
     }
 
@@ -1472,7 +1472,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ));
     add_opt(common_arg(
         {"--completion-bash"},
-        "print source-able bash completion script for llama.cpp",
+        "print source-able bash completion script for Provision LLM Engine",
         [](common_params & params) {
             params.completion = true;
         }
@@ -2812,7 +2812,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             if (!llama_supports_gpu_offload()) {
                 fprintf(stderr, "warning: no usable GPU found, --gpu-layers option will be ignored\n");
-                fprintf(stderr, "warning: one possible reason is that llama.cpp was compiled without GPU support\n");
+                fprintf(stderr, "warning: one possible reason is that Provision LLM Engine was compiled without GPU support\n");
                 fprintf(stderr, "warning: consult docs/build.md for compilation instructions\n");
             }
         }
@@ -2837,7 +2837,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("invalid value");
             }
             if (!llama_supports_gpu_offload()) {
-                fprintf(stderr, "warning: llama.cpp was compiled without support for GPU offload. Setting the split mode has no effect.\n");
+                fprintf(stderr, "warning: Provision LLM Engine was compiled without support for GPU offload. Setting the split mode has no effect.\n");
             }
         }
     ).set_env("LLAMA_ARG_SPLIT_MODE"));
@@ -2864,7 +2864,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 }
             }
             if (!llama_supports_gpu_offload()) {
-                fprintf(stderr, "warning: llama.cpp was compiled without support for GPU offload. Setting a tensor split has no effect.\n");
+                fprintf(stderr, "warning: Provision LLM Engine was compiled without support for GPU offload. Setting a tensor split has no effect.\n");
             }
         }
     ).set_env("LLAMA_ARG_TENSOR_SPLIT"));
@@ -2874,7 +2874,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.main_gpu = value;
             if (!llama_supports_gpu_offload()) {
-                fprintf(stderr, "warning: llama.cpp was compiled without support for GPU offload. Setting the main GPU has no effect.\n");
+                fprintf(stderr, "warning: Provision LLM Engine was compiled without support for GPU offload. Setting the main GPU has no effect.\n");
             }
         }
     ).set_env("LLAMA_ARG_MAIN_GPU"));
@@ -4278,7 +4278,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             if (!llama_supports_gpu_offload()) {
                 fprintf(stderr, "warning: no usable GPU found, --gpu-layers-draft option will be ignored\n");
-                fprintf(stderr, "warning: one possible reason is that llama.cpp was compiled without GPU support\n");
+                fprintf(stderr, "warning: one possible reason is that Provision LLM Engine was compiled without GPU support\n");
                 fprintf(stderr, "warning: consult docs/build.md for compilation instructions\n");
             }
         }

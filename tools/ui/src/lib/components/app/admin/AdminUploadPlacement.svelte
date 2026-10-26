@@ -288,7 +288,7 @@
 
 	{#if estimate}
 		<p class="text-xs text-muted-foreground" data-testid="upload-estimate">
-			{estimate} A rough estimate; llama.cpp checks the fit after the upload.
+			{estimate} A rough estimate; Provision LLM Engine checks the fit after the upload.
 		</p>
 	{/if}
 </div>

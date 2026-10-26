@@ -70,7 +70,7 @@
 	const SUBSTATE_LABELS: Record<string, string> = {
 		classifying: 'Reading the files...',
 		hashing: 'Computing the SHA-256...',
-		load_check: 'Loading the model metadata with llama.cpp...',
+		load_check: 'Loading the model metadata with Provision LLM Engine...',
 		queued: 'Waiting for another check to finish...'
 	};
 
@@ -656,9 +656,9 @@
 			{#if job.placement}
 				<p class="text-xs text-muted-foreground" data-testid="upload-fit">
 					{#if job.fitRunning}
-						Checking the fit of the placement with llama.cpp...
+						Checking the fit of the placement with Provision LLM Engine...
 					{:else if fitVerdict}
-						Fit of the placement (checked by llama.cpp): {ADMIN_FIT_VERDICT_LABELS[fitVerdict]}.
+						Fit of the placement (checked by Provision LLM Engine): {ADMIN_FIT_VERDICT_LABELS[fitVerdict]}.
 					{:else if job.fit && !job.fit.ok}
 						The fit check refused the settings: {job.fit.error?.message ?? 'see the settings'}.
 					{:else if job.fitError}

@@ -530,7 +530,7 @@ export function describeUploadRejection(code: string, message?: string | null): 
 		case 'clip_as_model':
 			return 'This file is a projector (CLIP), not a model.';
 		case 'load_failed':
-			return `llama.cpp could not load the model${message ? `: ${message}` : '.'}`;
+			return `Provision LLM Engine could not load the model${message ? `: ${message}` : '.'}`;
 		case 'staging_missing':
 			return 'The uploaded data disappeared from the staging folder of the server.';
 		case 'content_mismatch':

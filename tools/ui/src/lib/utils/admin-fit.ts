@@ -418,7 +418,7 @@ function checkNotes(check: ApiAdminFitCheck): string[] {
 
 	if (check.fit === 'failure') {
 		notes.push(
-			'llama.cpp could not fit the settings into the free memory while it planned the load.'
+			'Provision LLM Engine could not fit the settings into the free memory while it planned the load.'
 		);
 	}
 
@@ -521,9 +521,9 @@ function deviceNames(devices: AdminFitDevice[]): string {
 
 const FIT_ERROR_TITLES: Record<AdminFitErrorKind, string> = {
 	[AdminFitErrorKind.DEVICE_MISSING]: 'The GPU is not on this server',
-	[AdminFitErrorKind.NO_MEMORY]: 'llama.cpp could not fit these settings into the memory',
+	[AdminFitErrorKind.NO_MEMORY]: 'Provision LLM Engine could not fit these settings into the memory',
 	[AdminFitErrorKind.NOT_CHECKED]: 'The exact check could not run',
-	[AdminFitErrorKind.REJECTED]: 'llama.cpp rejected these settings'
+	[AdminFitErrorKind.REJECTED]: 'Provision LLM Engine rejected these settings'
 };
 
 /** Sentences of the fit indicator: what the verdict means, in bytes. */

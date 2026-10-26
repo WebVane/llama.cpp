@@ -12,6 +12,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - For a new model or new architectural change, the initial PR should focus on **CPU support only**; backends (CUDA, Metal, Vulkan, …) follow in separate PRs.
 - Adding a new `ggml_type` (quantization) carries a high bar — see [CONTRIBUTING.md](CONTRIBUTING.md) for the required perplexity / KL-divergence / perf evidence before proposing one.
 
+## Fork: rebranding after every upstream merge
+
+This fork ships llama.cpp as **Provision LLM Engine**: the server binary is `provision-server` (CMake `OUTPUT_NAME`; the libraries are `provision` / `provision-common`) and the web UI's `APP_NAME` is `Provision LLM Engine`. Each merge of `upstream/master` brings new log lines, error messages, API descriptions and UI texts that say `llama.cpp` / `llama-server`, so every upstream merge includes the rename:
+
+1. `python scripts/provision-rebrand.py --fix` — in the code of provision-server and its UI (`src/`, `common/`, `ggml/src/`, `tools/mtmd/`, `tools/server/*.cpp|h`, `tools/ui/src/`, `tools/ui/static/openapi.json`) renames user-visible `llama.cpp` → `Provision LLM Engine` and `llama-server` → `provision-server`.
+2. Review the diff and reword what reads badly. A new path, file name or protocol value that must keep the upstream name goes into `KEEP` in the script, with its reason, instead of being renamed.
+3. Update what quotes the old texts word for word: the tests (`tools/ui/tests/`, `tools/server/tests/`) and the admin docs (`docs/provision-admin.md`, `docs/Тестирование админ-панели.md`). `python scripts/provision-rebrand.py` must then print `ok`.
+
+Not renamed: comments, URLs of upstream issues/PRs, filesystem paths (the `llama.cpp` cache and config directories), environment variables (`LLAMA_ARG_*`, `LLAMA_CACHE`), protocol and storage identifiers (`x-llama-server-proxy-header-*`, the `llama-cpp/` User-Agent, `owned_by: "llamacpp"`, the `llamacpp:` Prometheus metric names, UI storage keys), CMake target names, and log prefixes that are function names (`llama_model_load:`).
+
 ## Repository layout
 
 The project is a C/C++ inference engine for GGUF models with optional Python tooling for conversion. The major boundaries:

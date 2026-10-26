@@ -96,7 +96,7 @@
 			<Badge class="gap-1 font-normal text-foreground" variant="outline">
 				<Loader2 class="h-3 w-3 animate-spin" />
 
-				checking with llama.cpp
+				checking with Provision LLM Engine
 			</Badge>
 		{/if}
 
@@ -105,11 +105,11 @@
 				class="font-normal text-foreground"
 				data-testid="admin-fit-source"
 				title={isEstimate
-					? 'An instant guess from the model file; the exact check by llama.cpp replaces it'
-					: 'llama.cpp planned the load on the server without allocating the weights'}
+					? 'An instant guess from the model file; the exact check by Provision LLM Engine replaces it'
+					: 'Provision LLM Engine planned the load on the server without allocating the weights'}
 				variant="outline"
 			>
-				{isEstimate ? 'rough estimate' : 'checked by llama.cpp'}
+				{isEstimate ? 'rough estimate' : 'checked by Provision LLM Engine'}
 			</Badge>
 		{/if}
 	</div>

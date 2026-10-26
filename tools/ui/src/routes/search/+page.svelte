@@ -72,7 +72,7 @@
 </script>
 
 <svelte:head>
-	<title>Search · llama.cpp</title>
+	<title>Search · Provision LLM Engine</title>
 </svelte:head>
 
 <div class="fixed top-0 z-10 left-0 right-0 p-2">

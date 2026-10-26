@@ -2385,7 +2385,7 @@ void server_models_routes::init_routes() {
                 {"max_instances",        models.get_models_max()}, // provision-admin: models_max can change at runtime
                 {"models_autoload",      params.models_autoload},
                 // this is a dummy response to make sure the UI doesn't break
-                {"model_alias", "llama-server"},
+                {"model_alias", "provision-server"},
                 {"model_path",  "none"},
                 {"default_generation_settings", {
                     {"params", json{}},

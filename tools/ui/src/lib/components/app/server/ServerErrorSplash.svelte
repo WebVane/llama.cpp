@@ -264,16 +264,16 @@
 
 					<div class="mt-2 space-y-3 text-xs text-muted-foreground">
 						<div class="space-y-2">
-							<p class="mb-4 font-medium">Start the llama-server:</p>
+							<p class="mb-4 font-medium">Start the provision-server:</p>
 
 							<div class="rounded bg-muted/50 px-2 py-1 font-mono text-xs">
-								<p>llama-server -hf ggml-org/gemma-3-4b-it-GGUF</p>
+								<p>provision-server -hf ggml-org/gemma-3-4b-it-GGUF</p>
 							</div>
 
 							<p>or</p>
 
 							<div class="rounded bg-muted/50 px-2 py-1 font-mono text-xs">
-								<p class="mt-1">llama-server -m locally-stored-model.gguf</p>
+								<p class="mt-1">provision-server -m locally-stored-model.gguf</p>
 							</div>
 						</div>
 

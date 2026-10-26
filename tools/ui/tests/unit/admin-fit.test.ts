@@ -363,7 +363,7 @@ describe('exact check answer', () => {
 
 		expect(result.error?.code).toBe('invalid_settings');
 		expect(result.verdict).toBe(AdminFitVerdict.UNKNOWN);
-		expect(describeFit(result).title).toBe('llama.cpp rejected these settings');
+		expect(describeFit(result).title).toBe('Provision LLM Engine rejected these settings');
 	});
 
 	it('titles an error by what it means: rejected, no memory, missing GPU, or not run', () => {
@@ -378,7 +378,7 @@ describe('exact check answer', () => {
 
 		for (const code of ['invalid_settings', 'invalid_device', 'model_load_failed']) {
 			expect(fitCheckErrorKind(code)).toBe(AdminFitErrorKind.REJECTED);
-			expect(describeFit(failed(code)).title).toBe('llama.cpp rejected these settings');
+			expect(describeFit(failed(code)).title).toBe('Provision LLM Engine rejected these settings');
 		}
 
 		for (const code of ['timeout', 'failed', 'unsupported']) {
@@ -388,7 +388,7 @@ describe('exact check answer', () => {
 
 		expect(describeFit(failed('device_missing')).title).toBe('The GPU is not on this server');
 		expect(describeFit(failed('out_of_memory')).title).toBe(
-			'llama.cpp could not fit these settings into the memory'
+			'Provision LLM Engine could not fit these settings into the memory'
 		);
 	});
 

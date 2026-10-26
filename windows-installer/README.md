@@ -1,9 +1,11 @@
 # Provision LLM Engine — Windows installer
 
 Native Windows port of `docker-dual/`: a single installer that ships a
-**universal** `llama-server` running in **router mode** with two models
-baked into the install — chat (`qwen2.5-chat`) and embeddings
-(`gte-qwen2-embed`) — on one HTTP endpoint with the embedded WebUI.
+**universal** `llama-server` running in **router mode** with the embedded
+WebUI and the **admin panel**. The installer contains **no model weights**
+(~1 GB instead of ~8 GB): models are downloaded or uploaded in the admin
+panel, dropped into a folder, or named in `models.ini` (see
+[Models](#models-none-in-the-installer)).
 
 **Universal GPU support.** The binary bundles three ggml backends as
 runtime-loaded DLLs and picks one automatically per machine:
@@ -20,8 +22,10 @@ CUDA is registered before Vulkan, so on NVIDIA hardware CUDA wins even
 though the card is also visible via Vulkan.
 
 No Docker, no Node.js at runtime. After install you get a Start-menu
-shortcut that opens a console window running the server, plus a "WebUI"
-shortcut that opens `http://127.0.0.1:8080/`.
+shortcut that opens a console window running the server, plus shortcuts for
+the WebUI (`http://127.0.0.1:8080/`), the admin panel
+(`http://127.0.0.1:8080/#/admin`), the admin key, the models folder and
+`models.ini`.
 
 **Built-in Swagger / OpenAPI.** The server itself serves interactive API
 docs (this is a local patch to `tools/server/`, not upstream — see
@@ -37,12 +41,12 @@ Assets are vendored and embedded in the binary (offline, like the WebUI).
 
 | file | role |
 |---|---|
-| `build-payload.ps1` | builds `llama-server` + collects all DLLs/models into `payload\` |
-| `models.ini` | router preset (chat + embeddings), relative paths |
-| `ProvisionLLM_launcher.bat` | starts the server in router mode (Windows analog of `entrypoint.sh`) |
-| `Open-WebUI.url` | Start-menu shortcut target for the browser UI |
+| `build-payload.ps1` | builds `llama-server` + collects all DLLs into `payload\` |
+| `models.ini` | default router preset (chat + embeddings sections, used once their files are there) |
+| `ProvisionLLM_launcher.bat` | starts the server in router mode with the admin panel (Windows analog of `entrypoint.sh`) |
+| `prepare-preset.ps1` | run by the launcher: leaves out the preset models whose GGUF file is missing |
+| `Open-WebUI.url` / `Open-Admin.url` | Start-menu shortcut targets for the browser UI and the admin panel |
 | `llama-dual.iss` | Inno Setup script — turns `payload\` into `ProvisionLLMEngine-Setup.exe` |
-| `models\` | **you create this** — drop the two GGUF files here before building |
 
 ## Build machine prerequisites
 
@@ -57,6 +61,8 @@ Only needed on the machine that *builds* the installer (not on end-user PCs):
   `winget install KhronosGroup.VulkanSDK`
 - CMake 3.24+ (on `PATH` or bundled with VS — the script auto-finds the
   VS-bundled copy)
+- git and network access during the CMake configure step (BoringSSL is
+  fetched)
 - [Inno Setup 6](https://jrsoftware.org/isdl.php)
 - An NVIDIA driver on the build box if you want to smoke-test CUDA
 
@@ -66,27 +72,7 @@ driver (provides the Vulkan loader). CUDA Toolkit / VS / Vulkan SDK are
 build-only — runtime DLLs are bundled; `nvcuda.dll` / `vulkan-1.dll` come
 from the driver.
 
-## Step 1 — get the models
-
-These are bundled **inside** the installer, so download them into
-`windows-installer\models\` first:
-
-```powershell
-cd windows-installer
-mkdir models
-# chat (~5.4 GB)
-Invoke-WebRequest -OutFile .\models\Qwen2.5-7B-Instruct-Q5_K_M.gguf `
-  'https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q5_K_M.gguf?download=true'
-# embeddings (~1.7 GB)
-Invoke-WebRequest -OutFile .\models\gte-Qwen2-1.5B-instruct-Q8_0.gguf `
-  'https://huggingface.co/second-state/gte-Qwen2-1.5B-instruct-GGUF/resolve/main/gte-Qwen2-1.5B-instruct-Q8_0.gguf?download=true'
-```
-
-If you change the filenames, update the `model = ...` lines in `models.ini`
-to match (the section names `qwen2.5-chat` / `gte-qwen2-embed` are what
-clients send and should stay).
-
-## Step 2 — build the payload
+## Step 1 — build the payload
 
 ```powershell
 cd windows-installer
@@ -99,9 +85,15 @@ What it does (mirrors the working `docker-dual` build flags):
   `GGML_CPU_ALL_VARIANTS=ON`, `GGML_NATIVE=OFF`,
   `CMAKE_CUDA_ARCHITECTURES=61-real;75-virtual;80-virtual;86-real;89-real`
 - Full build (every backend DLL, required by `GGML_BACKEND_DL`)
-- Collects into `payload\`: `llama-server.exe`, all `ggml*/llama*.dll`,
-  CUDA runtime DLLs (`cudart64_*`, `cublas64_*`, `cublasLt64_*`),
-  `models.ini`, `ProvisionLLM_launcher.bat`, `Open-WebUI.url`, and `models\*.gguf`
+- BoringSSL statically linked (`LLAMA_BUILD_BORINGSSL=ON`): https for the
+  admin panel's Hugging Face downloads and the license activation, no
+  OpenSSL DLL to ship
+- Collects into `payload\`: `provision-server.exe`, all `ggml*/llama*.dll`,
+  CUDA runtime DLLs (`cudart64_*`, `cublas64_*`, `cublasLt64_*`), the
+  Visual C++ runtime from the VS redist folder (`msvcp140*`, `vcruntime140*`,
+  `vcomp140`, app-local: no vc_redist on the target, and an older system copy
+  does not get in the way), `models.ini`, `ProvisionLLM_launcher.bat`, `prepare-preset.ps1`,
+  `Open-WebUI.url`, `Open-Admin.url`. No models.
 
 `sm_61` is in the arch list so the **GTX 1080 Ti** gets native code, and
 `GGML_CPU_ALL_VARIANTS` ships sse42/avx/avx2/... CPU backends so the install
@@ -157,9 +149,9 @@ License Server:
   system clock back locks requests out.
 - In router mode (the default for this installer), the request is counted once
   in the router process; spawned child instances do not double-count.
-- `-Trial` also turns on `LLAMA_BUILD_BORINGSSL` so libcrypto (SHA-256, HMAC,
-  Ed25519) and TLS for the activation call are statically bundled — no extra
-  DLL to ship and no system OpenSSL required.
+- libcrypto (SHA-256, HMAC, Ed25519) and TLS for the activation call come
+  from the BoringSSL every build links statically — no extra DLL to ship and
+  no system OpenSSL required.
 
 The subsystem is compiled in via `-DLLAMA_SERVER_TRIAL=ON`
 (`-DLLAMA_SERVER_TRIAL_LIMIT=N`, `-DLLAMA_SERVER_LICENSE_PRODUCT`,
@@ -167,7 +159,7 @@ The subsystem is compiled in via `-DLLAMA_SERVER_TRIAL=ON`
 see `tools/server/CMakeLists.txt`). A normal build (no `-Trial`) is
 unrestricted.
 
-## Step 3 — compile the installer
+## Step 2 — compile the installer
 
 ```powershell
 & "C:\Users\<you>\AppData\Local\Programs\Inno Setup 6\ISCC.exe" .\llama-dual.iss
@@ -175,25 +167,11 @@ unrestricted.
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" .\llama-dual.iss
 ```
 
-Output goes to `windows-installer\Output\`. Because the bundled models push
-the total past Windows' ~4.2 GB single-`.exe` limit, the script enables
-**disk spanning** (`DiskSpanning=yes` in `llama-dual.iss`), so you get:
+Output goes to `windows-installer\Output\`: one
+`ProvisionLLMEngine-Setup.exe` (`ProvisionLLMEngine-Trial-Setup.exe` with
+`/DTrial`), no `.bin` slices.
 
-```
-Output\
-  ProvisionLLMEngine-Setup.exe        <- run this
-  ProvisionLLMEngine-Setup-1.bin      <- data slices (~2.1 GB each)
-  ProvisionLLMEngine-Setup-2.bin
-  ProvisionLLMEngine-Setup-3.bin
-  ...
-```
-
-**Distribute the whole `Output\` folder together.** All `.bin` slices must
-sit next to `ProvisionLLMEngine-Setup.exe`; the `.exe` pulls the bundled models and
-DLLs from the slices during install. The `.gguf` files are stored
-uncompressed (already quantised) so compile is mostly I/O, not CPU.
-
-## Step 4 — install & use (end-user machine)
+## Step 3 — install & use (end-user machine)
 
 End-user machine only needs a **recent NVIDIA driver** — CUDA Toolkit and
 Visual Studio are *not* required (runtime DLLs are bundled; `nvcuda.dll`
@@ -201,12 +179,64 @@ comes from the driver).
 
 1. Run `ProvisionLLMEngine-Setup.exe` (asks for admin — installs into Program Files).
    The installer warns if no NVIDIA driver is detected.
-2. Start menu → **Provision LLM Engine** → a console window opens, server boots.
+2. Start menu → **Provision LLM Engine** → a console window opens, server boots
+   — with no model yet.
+3. Add a model (next section), then Start menu → **Provision LLM Engine WebUI**
+   (or browse to `http://127.0.0.1:8080/`) and pick it in the model selector.
    First model load takes ~10–30 s on a 1080 Ti.
-3. Start menu → **Provision LLM Engine WebUI** (or browse to
-   `http://127.0.0.1:8080/`). Pick `qwen2.5-chat` in the model selector.
+
+### Models (none in the installer)
+
+Everything the server writes lives under `%ProgramData%\ProvisionLLM`, shared
+by every account and **kept on uninstall**:
+
+| path | what |
+|---|---|
+| `models.ini` | the router preset the server reads (created once by the installer, never overwritten) |
+| `models\` | files named by `models.ini` (`./models/<file>.gguf`) |
+| `models\hf\` | models downloaded in the admin panel (`LLAMA_CACHE`) |
+| `models\local\` | models uploaded in the admin panel or dropped in by hand (`--models-dir`) |
+| `admin\` | admin key (`admin.key`) and admin settings; readable by the account that runs the server and the Administrators only |
+| `*.lic`, `counter.dat`, ... | license state |
+
+Three ways to add a model:
+
+- **Admin panel** — Start menu → **Provision LLM Engine Admin panel**
+  (`http://127.0.0.1:8080/#/admin`). The admin key is generated on the first
+  start into `%ProgramData%\ProvisionLLM\admin\admin.key`; Start menu →
+  **Provision LLM Engine Admin key** opens it. Models → **Add model** →
+  download from Hugging Face (e.g. `bartowski/Qwen2.5-7B-Instruct-GGUF:Q5_K_M`)
+  or upload GGUF files; GPU, context and the other settings per model are set
+  there too. The model id is the repository / file name.
+- **Drop a file** — copy a `.gguf` into `%ProgramData%\ProvisionLLM\models\local`
+  (Start menu → **Provision LLM Engine Models folder**); it appears after
+  a restart of the launcher or Admin → Models → **Rescan**.
+- **`models.ini`** — for a fixed model id and settings (Start menu →
+  **Provision LLM Engine models.ini**, then restart the launcher). The shipped
+  preset already has the two classic sections: put
+  `Qwen2.5-7B-Instruct-Q5_K_M.gguf` and `gte-Qwen2-1.5B-instruct-Q8_0.gguf`
+  into `%ProgramData%\ProvisionLLM\models\` (not `models\local`, which would
+  list them a second time) and they are served as `qwen2.5-chat` and
+  `gte-qwen2-embed`. A section whose file is missing is left out at startup;
+  the console names it.
+
+```powershell
+# the classic chat model, for the shipped models.ini (~5.4 GB)
+Invoke-WebRequest -OutFile "$env:ProgramData\ProvisionLLM\models\Qwen2.5-7B-Instruct-Q5_K_M.gguf" 'https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q5_K_M.gguf?download=true'
+```
+```powershell
+# the classic embedding model, for the shipped models.ini (~1.7 GB)
+Invoke-WebRequest -OutFile "$env:ProgramData\ProvisionLLM\models\gte-Qwen2-1.5B-instruct-Q8_0.gguf" 'https://huggingface.co/second-state/gte-Qwen2-1.5B-instruct-GGUF/resolve/main/gte-Qwen2-1.5B-instruct-Q8_0.gguf?download=true'
+```
+
+Upgrading from an installer that still shipped the models: the setup moves
+`{app}\models\*.gguf` into `%ProgramData%\ProvisionLLM\models\`, so
+`qwen2.5-chat` / `gte-qwen2-embed` keep working without a new download.
 
 ### API examples
+
+With the classic models of `models.ini` in place; for any other model use the
+id the admin panel or `GET /v1/models` shows.
 
 ```powershell
 # chat
@@ -226,7 +256,7 @@ curl -s http://localhost:8080/v1/embeddings `
 |---|---|---|
 | `PORT` | `8080` | HTTP port for API + WebUI |
 | `HOST` | `127.0.0.1` | `0.0.0.0` exposes on LAN (also open Windows Firewall for `llama-server.exe`) |
-| `MODELS_MAX` | `2` | `2` = both models resident (~9 GB VRAM, fits 1080 Ti); `1` = swap between requests |
+| `MODELS_MAX` | `2` | models kept loaded at once: `2` = e.g. chat + embeddings resident (~9 GB VRAM for the classic pair, fits 1080 Ti); `1` = swap between requests |
 
 After install `ProvisionLLM_launcher.bat` lives in the install folder
 (`%ProgramFiles%\Provision LLM Engine\ProvisionLLM_launcher.bat`); edit it there.
@@ -242,8 +272,11 @@ After install `ProvisionLLM_launcher.bat` lives in the install folder
   yourself (install the matching Toolkit) if a target PC has an old driver.
   Driver floor: CUDA 12.2→R535, 12.4→R550, 12.6→R560, 12.8→R570.
 - Embeddings are not exposed in the WebUI (chat-only) — use the API.
-- Uninstall via Start menu → *Uninstall Provision LLM Engine* or Apps & features;
-  it removes the models too.
+- Uninstall via Start menu → *Uninstall Provision LLM Engine* or Apps & features.
+  It keeps `%ProgramData%\ProvisionLLM` (models, `models.ini`, admin and
+  license state); delete that folder by hand to remove them.
+- With `HOST=0.0.0.0` the admin panel is reachable from the LAN as well,
+  guarded only by the admin key over plain http.
 
 ## llama.cpp source patch (branding + Swagger)
 

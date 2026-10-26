@@ -1065,7 +1065,7 @@ export function describeFailureReason(
 	const hints = projector ? [projector] : [reason.hint];
 
 	if (reason.hints?.includes('memory_tight')) {
-		hints.push('llama.cpp warned that memory was tight while it planned the load.');
+		hints.push('Provision LLM Engine warned that memory was tight while it planned the load.');
 	}
 
 	return {
