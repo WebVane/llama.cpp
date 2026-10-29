@@ -20,7 +20,7 @@ This fork ships llama.cpp as **Provision LLM Engine**: the server binary is `pro
 2. Review the diff and reword what reads badly. A new path, file name or protocol value that must keep the upstream name goes into `KEEP` in the script, with its reason, instead of being renamed.
 3. Update what quotes the old texts word for word: the tests (`tools/ui/tests/`, `tools/server/tests/`) and the admin docs (`docs/provision-admin.md`, `docs/Тестирование админ-панели.md`). `python scripts/provision-rebrand.py` must then print `ok`.
 
-Not renamed: comments, URLs of upstream issues/PRs, filesystem paths (the `llama.cpp` cache and config directories), environment variables (`LLAMA_ARG_*`, `LLAMA_CACHE`), protocol and storage identifiers (`x-llama-server-proxy-header-*`, the `llama-cpp/` User-Agent, `owned_by: "llamacpp"`, the `llamacpp:` Prometheus metric names, UI storage keys), CMake target names, and log prefixes that are function names (`llama_model_load:`).
+Not renamed: comments, URLs of upstream issues/PRs, filesystem paths (the `llama.cpp` cache and config directories), environment variables (`LLAMA_ARG_*`, `LLAMA_CACHE`), protocol and storage identifiers (`x-llama-server-proxy-header-*`, the `llama-cpp/` User-Agent, `owned_by: "llamacpp"`, the `llamacpp:` Prometheus metric names, UI storage keys), CMake target names and function names. Log prefixes that are function names (`llama_server:`, `llama_model_loader:`) need nothing: `common/log.cpp` prints them as `provision_<name>:` (`common_log_rebrand`).
 
 ## Repository layout
 

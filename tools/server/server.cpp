@@ -738,7 +738,7 @@ int llama_server(common_params & params, int argc, char ** argv, server_child & 
     };
 
     if (params.cors_origins == "*" && params.api_keys.empty()) {
-        SRV_WRN("%s", "security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)\n");
+        SRV_WRN("%s", "security: no API key is set and CORS allows all origins\n");
     }
 
     // CORS proxy (EXPERIMENTAL, only used by the Web UI for MCP)

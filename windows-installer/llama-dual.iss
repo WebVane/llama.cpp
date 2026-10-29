@@ -7,21 +7,21 @@
 ;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" llama-dual.iss
 ; Requires the payload\ folder produced by build-payload.ps1.
 
-; Define "Trial" on the ISCC command line to brand a request-limited build:
+; Define "Trial" on the ISCC command line for the payload of
+; build-payload.ps1 -Trial (license with the request-limited trial fallback):
 ;   ISCC.exe /DTrial llama-dual.iss
-; The payload must have been produced by:  build-payload.ps1 -Trial
+; The user sees the same installer either way (name, folder, Setup.exe name):
+; the trial is a license state, shown by the server, not a separate product.
 #ifdef Trial
-  #define MyAppName      "Provision LLM Engine (Trial)"
-  #define OutBaseName    "ProvisionLLMEngine-Trial-Setup"
-  ; Distinct AppId so a trial installs side-by-side with / independently of
-  ; the full version instead of silently "upgrading" it.
+  ; The AppId of the earlier "(Trial)" installers, so they upgrade in place.
   #define AppGuid        "{9A1B7C42-5E3D-4F18-A2C6-7B9D0E4A1F35}"
 #else
-  #define MyAppName      "Provision LLM Engine"
-  #define OutBaseName    "ProvisionLLMEngine-Setup"
   #define AppGuid        "{8F3C6A21-7B4D-4E92-9C1A-2D5E7A9B0C13}"
 #endif
-#define MyAppVersion     "1.0.0"
+#define MyAppName        "Provision LLM Engine"
+#define OutBaseName      "ProvisionLLMEngine-Setup"
+#define MyAppDirName     "Provision LLM Engine"
+#define MyAppVersion     "0.9.3"
 #define MyAppPublisher   "Provision"
 #define MyAppExeName     "ProvisionLLM_launcher.bat"
 
@@ -31,8 +31,10 @@
 AppId={{#AppGuid}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+; also the file version of Setup.exe (Properties -> Details)
+VersionInfoVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={autopf}\{#MyAppName}
+DefaultDirName={autopf}\{#MyAppDirName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 ; Program Files and %ProgramData% -> needs elevation.

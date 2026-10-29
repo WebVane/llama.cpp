@@ -1043,7 +1043,7 @@ void server_models::load_models() {
     auto log_available_models = [&]() {
         SRV_INF("Available models (%zu):\n", mapping.size());
         if (mapping.empty()) {
-            SRV_INF("%s", "  no models found on the system (visit https://llama.app/models for suggestions)\n");
+            SRV_INF("%s", "  no models found on the system\n");
         } else {
             for (const auto & [name, inst] : mapping) {
                 const std::string source = server_model_source_to_string(inst.meta.source);

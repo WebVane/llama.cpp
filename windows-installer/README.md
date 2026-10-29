@@ -168,8 +168,11 @@ unrestricted.
 ```
 
 Output goes to `windows-installer\Output\`: one
-`ProvisionLLMEngine-Setup.exe` (`ProvisionLLMEngine-Trial-Setup.exe` with
-`/DTrial`), no `.bin` slices.
+`ProvisionLLMEngine-Setup.exe`, no `.bin` slices. Compile the payload of
+`build-payload.ps1 -Trial` with `/DTrial`: the installer looks the same to the
+user (name "Provision LLM Engine", folder `C:\Program Files\Provision LLM Engine`),
+`/DTrial` only keeps the AppId of the earlier "(Trial)" installers so they
+upgrade in place.
 
 ## Step 3 — install & use (end-user machine)
 

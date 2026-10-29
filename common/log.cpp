@@ -2,6 +2,7 @@
 #include "log.h"
 #include "json.h"
 
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
@@ -36,6 +37,46 @@ void common_log_set_jsonl(bool jsonl) {
 
 static int64_t t_us() {
     return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+// provision: the fork's log does not name the upstream product (CLAUDE.md, rebranding). A message that starts
+// with a function name "llama_<name>:" - libllama's __func__ prefixes, the server's llama_server - also after a
+// tag and the padding of its name column ("srv  %12.*s: "), is printed as "provision_<name>:". The rest of the
+// message stays as it is ("arch = llama" is a model architecture).
+static void common_log_rebrand(std::vector<char> & msg) {
+    static const char   old_prefix[] = "llama_";
+    static const char   new_prefix[] = "provision_";
+    static const size_t n_old        = sizeof(old_prefix) - 1;
+    static const size_t n_new        = sizeof(new_prefix) - 1;
+
+    const char * s = msg.data();
+    size_t i = 0;
+    while (i < 4 && s[i] >= 'a' && s[i] <= 'z') {
+        i++; // a tag: "srv ", "slot", "cmn ", ...
+    }
+    if (i > 0 && s[i] != ' ') {
+        i = 0; // no tag: the message itself starts with the name
+    }
+    while (s[i] == ' ') {
+        i++;
+    }
+    if (strncmp(s + i, old_prefix, n_old) != 0) {
+        return;
+    }
+    size_t j = i + n_old;
+    while (isalnum((unsigned char) s[j]) || s[j] == '_') {
+        j++;
+    }
+    if (j == i + n_old || s[j] != ':') {
+        return;
+    }
+    const size_t len = strlen(s);
+    if (msg.size() < len + 1 + n_new - n_old) {
+        msg.resize(len + 1 + n_new - n_old);
+    }
+    char * d = msg.data();
+    memmove(d + i + n_new, d + i + n_old, len - i - n_old + 1); // with the terminating 0
+    memcpy(d + i, new_prefix, n_new);
 }
 
 // colors
@@ -281,6 +322,7 @@ public:
 #endif
             va_end(args_copy);
         }
+        common_log_rebrand(entry.msg);
 
         entry.is_end    = false;
         entry.level     = level;
