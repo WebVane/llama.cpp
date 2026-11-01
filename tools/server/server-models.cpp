@@ -1365,6 +1365,19 @@ bool server_models::has_model(const std::string & name) {
     return false;
 }
 
+std::string server_models::resolve_name(const std::string & name) {
+    std::lock_guard<std::mutex> lk(mutex);
+    if (mapping.find(name) != mapping.end()) {
+        return name;
+    }
+    for (const auto & [key, inst] : mapping) {
+        if (inst.meta.aliases.count(name)) {
+            return key;
+        }
+    }
+    return name;
+}
+
 std::optional<server_model_meta> server_models::get_meta(const std::string & name) {
     std::unique_lock<std::mutex> lk(mutex);
     if (need_reload) {
@@ -2417,8 +2430,13 @@ void server_models_routes::init_routes() {
 
     this->proxy_post = [this](const server_http_req & req) {
         std::string method = "POST";
-        json body = json::parse(req.body);
+        // the model is named by the body's "model" field, else by ?model= as for GET: a body may
+        // be empty (POST /slots/:id_slot?action=erase) or not an object (POST /lora-adapters)
+        json body = req.body.empty() ? json() : json::parse(req.body);
         std::string name = json_value(body, "model", std::string());
+        if (name.empty()) {
+            name = req.get_param("model");
+        }
         bool autoload = is_autoload(params, req);
         auto error_res = std::make_unique<server_http_res>();
         if (!router_validate_model(name, models, autoload, error_res)) {
@@ -2678,6 +2696,8 @@ void server_models_routes::init_routes() {
         if (name.empty()) {
             throw std::invalid_argument("model must be a non-empty string");
         }
+        // an alias names the model as well (has_model() accepts one); the removal works on the id
+        name = models.resolve_name(name);
 
         // a sidecar alone goes, the model keeps its files
         std::string sidecar = req.get_param("sidecar");

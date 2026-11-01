@@ -316,6 +316,9 @@ public:
     // check if a model instance exists (thread-safe)
     bool has_model(const std::string & name);
 
+    // the id of the model that `name` is the id or an alias of; `name` itself when no model has it (thread-safe)
+    std::string resolve_name(const std::string & name);
+
     // downloads that never finished, with their sidecar kinds (thread-safe)
     std::vector<server_unfinished_download> unfinished_downloads_get();
 

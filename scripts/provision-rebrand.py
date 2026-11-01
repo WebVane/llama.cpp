@@ -61,6 +61,10 @@ KEEP = [
      'as above, router'),
     ('tools/server/server-task.cpp', r'llamacpp:',
      'Prometheus metric names: dashboards and test_metrics.py depend on them'),
+    ('tools/ui/static/openapi.json', r'owned_by\\?":\s*\\?"llamacpp|`owned_by` is always `llamacpp`|"example": "llamacpp"',
+     'documents the owned_by value of /v1/models'),
+    ('tools/ui/static/openapi.json', r'`llamacpp:` prefix',
+     'documents the Prometheus metric names'),
 ]
 
 LINE_COMMENT = ('//', '/*', '*', '<!--')
