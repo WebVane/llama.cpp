@@ -90,6 +90,9 @@ struct server_model_meta {
     bool hidden = false; // hidden from GET /models, but still accept if requested
     json architecture = server_model_architecture_json(false, false, false, {"text"});
     uint32_t n_ctx_train = 0; // trained context, read from the GGUF metadata; 0 when unknown
+    // provision: the only key this model process accepts, made at its spawn (never shown); last, as the
+    // members above are filled in order by the aggregate initializers
+    std::string token;
 
     bool is_ready() const {
         return status == SERVER_MODEL_STATUS_LOADED;
@@ -259,6 +262,12 @@ private:
     std::string bin_path;
     std::vector<std::string> base_env;
     common_preset base_preset; // base preset from llama-server CLI args
+
+    // provision: the headers of a request the router sends to one of its model processes. The client's key
+    // (Authorization, X-Api-Key), which the router has checked, is replaced by the token of that process
+    // (server_model_meta::token), the only key a model process accepts: its port on 127.0.0.1 cannot be
+    // used past the router (its API key, its license count)
+    static std::map<std::string, std::string> child_headers(const std::map<std::string, std::string> & headers, const std::string & token);
 
     // queue of requests waiting for a models_max slot
     std::unique_ptr<server_lru_sched> sched;

@@ -37,6 +37,11 @@
 #include <windows.h>
 #endif
 
+// Provision LLM Engine version for GET /health, from provision-version.txt (see CMakeLists.txt)
+#ifndef PROVISION_VERSION
+#define PROVISION_VERSION "unknown"
+#endif
+
 constexpr int HTTP_POLLING_SECONDS = 1;
 
 static common_speculative_output_limits server_output_limits(const common_params & params) {
@@ -5290,7 +5295,7 @@ void server_routes::init_routes() {
         bool ctx_server; // do NOT delete this line
         GGML_UNUSED(ctx_server);
 
-        res->ok({{"status", "ok"}});
+        res->ok({{"status", "ok"}, {"version", PROVISION_VERSION}});
         return res;
     };
 

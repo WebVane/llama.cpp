@@ -22,6 +22,8 @@ This fork ships llama.cpp as **Provision LLM Engine**: the server binary is `pro
 
 Not renamed: comments, URLs of upstream issues/PRs, filesystem paths (the `llama.cpp` cache and config directories), environment variables (`LLAMA_ARG_*`, `LLAMA_CACHE`), protocol and storage identifiers (`x-llama-server-proxy-header-*`, the `llama-cpp/` User-Agent, `owned_by: "llamacpp"`, the `llamacpp:` Prometheus metric names, UI storage keys), CMake target names and function names. Log prefixes that are function names (`llama_server:`, `llama_model_loader:`) need nothing: `common/log.cpp` prints them as `provision_<name>:` (`common_log_rebrand`).
 
+`PROVISION_API_KEY` is the product's alias of `LLAMA_API_KEY` (`provision_api_key_env_alias` / `provision_api_key_env_scrub` in `tools/server/server.cpp`). After an upstream merge check that `--api-key` / `--api-key-file` still read `LLAMA_API_KEY` / `LLAMA_ARG_API_KEY_FILE`, and run `tools/server/tests/unit/test_security.py::test_api_key_from_env`. Each model process of the router accepts only its own token (`server_model_meta::token`, made at its spawn and passed as `PROVISION_ROUTER_TOKEN`): every request the router sends to a model process (a `server_http_proxy` or `httplib::Client` on `CHILD_ADDR`) must carry it, through `server_models::child_headers()` or `Authorization: Bearer <meta.token>`, or it gets 401. Check new ones after an upstream merge; `test_router.py`, `test_stream.py` and `test_admin.py` cover the existing ones.
+
 ## Repository layout
 
 The project is a C/C++ inference engine for GGUF models with optional Python tooling for conversion. The major boundaries:

@@ -174,6 +174,13 @@ user (name "Provision LLM Engine", folder `C:\Program Files\Provision LLM Engine
 `/DTrial` only keeps the AppId of the earlier "(Trial)" installers so they
 upgrade in place.
 
+The installer version (Apps & features, the file version of Setup.exe) is the
+first line of `provision-version.txt` at the repo root. provision-server reports
+the same value in `GET /health`, so bump it there, not in `llama-dual.iss`, and
+rebuild the payload too. Swagger shows `info.version` of
+`tools/ui/static/openapi.json`: set the same value there, the server build stops
+with an error naming both files while they differ.
+
 ## Step 3 — install & use (end-user machine)
 
 End-user machine only needs a **recent NVIDIA driver** — CUDA Toolkit and

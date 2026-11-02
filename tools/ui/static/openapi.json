@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Provision LLM Engine API",
-    "version": "1.0.0",
+    "version": "0.9.3",
     "description": "OpenAI-compatible + native endpoints exposed by the Provision LLM Engine (provision-server). Served by the server itself, so \"Try it out\" runs same-origin (no CORS setup needed). In router mode, send a known model id in the `model` field (e.g. `qwen2.5-chat`, `gte-qwen2-embed`).\n\n**Licensed builds** (image `:release`): endpoints tagged _counted_ are metered by the license subsystem. A request is charged one unit per result it produces (a `prompt` / `input` / `documents` array or `n` > 1 counts per element) and only when a 2xx result is delivered; errors and requests the client abandons are not charged. The trial allows 1000 requests per install (`PROVISION_LICENSE_TRIAL_LIMIT` can only lower it); after that, with no / an expired license, while the request counter cannot be saved (`counter_io_error`: the license state directory is full or read-only) or while the system clock is behind the last recorded request (`clock_rollback`), counted endpoints return HTTP 403 with an `error.license` block and `X-License-Mode` / `X-License-Used` / `X-License-Limit` headers until the product is activated via `POST /license/activate` (for the last two: until the cause is fixed). Endpoints tagged _exempt_ (health, metadata, tokenize, models, slots, `/license/*`) never consume the budget. Unlicensed builds (`:dev`) have no counter and answer 404 on `/license/*`.\n\nMany routes have aliases (legacy / non-`v1` forms); the canonical path is documented and its aliases are listed in the route description.\n\n**Admin API** (`/admin/*`, tag _Admin_): present only when the server runs in router mode with `PROVISION_ADMIN=1` (otherwise these paths answer 404). Access to `/admin` can be limited by client address in two places, checked before the admin key: the nginx front door (the Docker deployment and the host nginx site of `deploy/linux/` forward `/admin` and `/cors-proxy` only for allow-listed client addresses and answer 403 to everyone else; such a request never reaches the server), and the server's own allow-list for hosts without nginx: `PROVISION_ADMIN_ALLOW_FROM` (IPv4 / IPv6 addresses and CIDR ranges; unset or empty = off, the default), with `PROVISION_ADMIN_TRUSTED_PROXIES` naming the reverse proxies whose `X-Forwarded-For` the server believes (otherwise the TCP peer counts). When on, it applies to every `/admin` route, the status probe included, and answers 403 `admin_forbidden` to any other address; an entry it cannot read refuses every `/admin` request (fail closed) until the value is fixed and the server restarted. It covers only `/admin`, not `/cors-proxy`. Every endpoint except the `GET /admin/status` probe also needs the admin key in the `X-Admin-Key` header (use **Authorize**). Loading, unloading, downloading and deleting downloaded models keep using the public model routes (`/models`, `/models/load`, `/models/unload`); the settings, the upload of GGUF files (`/admin/models/upload*`) and the deletion of models of the models directory (`/admin/models/delete`) are protected by the admin key. Changes made through `/admin`, refused admin requests, actions of the server itself and some effects of the public model routes are recorded in an activity log (`GET /admin/audit`). Admin endpoints never consume the license budget."
   },
   "servers": [
@@ -1090,7 +1090,7 @@
           "Server"
         ],
         "summary": "Health check (exempt)",
-        "description": "Alias: `/v1/health`. Public endpoint (no API key, even when the server has API keys). Answers 200 `{\"status\": \"ok\"}` once the server is ready, also while the model sleeps (`--sleep-idle-seconds`). Before that (single-model mode: while the model loads) every route, this one included, answers 503 `unavailable_error` `Loading model`. In router mode it reports the router process only, not the model instances (see `GET /v1/models` for those). **Exempt** from the trial budget &mdash; container HEALTHCHECK never consumes it.",
+        "description": "Alias: `/v1/health`. Public endpoint (no API key, even when the server has API keys). Answers 200 with `status` `ok` and `version`, the Provision LLM Engine version (the one the Windows installer shows), once the server is ready, also while the model sleeps (`--sleep-idle-seconds`). Before that (single-model mode: while the model loads) every route, this one included, answers 503 `unavailable_error` `Loading model`. In router mode it reports the router process only, not the model instances (see `GET /v1/models` for those). **Exempt** from the trial budget &mdash; container HEALTHCHECK never consumes it.",
         "responses": {
           "200": {
             "description": "Server is ready",
@@ -1100,7 +1100,8 @@
                   "$ref": "#/components/schemas/HealthStatus"
                 },
                 "example": {
-                  "status": "ok"
+                  "status": "ok",
+                  "version": "0.9.3"
                 }
               }
             }
@@ -8318,10 +8319,19 @@
       },
       "HealthStatus": {
         "type": "object",
+        "required": [
+          "status",
+          "version"
+        ],
         "properties": {
           "status": {
             "type": "string",
             "example": "ok"
+          },
+          "version": {
+            "type": "string",
+            "description": "Provision LLM Engine version, the one the Windows installer shows",
+            "example": "0.9.3"
           }
         }
       },

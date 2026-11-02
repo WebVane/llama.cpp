@@ -618,12 +618,17 @@ def test_admin_status_counts_running_models():
     assert settings_models[MODEL_B] == "loaded"
     assert settings_models[MODEL_C] == "unloaded"
 
-    # the model instance is a plain server: no admin routes on its own port
+    # the model process accepts only its token from the router: the admin key, in any header, is not accepted
+    # on its port, /admin included
     args = _models()[MODEL_B]["status"]["args"]
     child_port = int(args[args.index("--port") + 1])
     assert child_port not in (0, server.server_port)
-    res = requests.get(f"http://127.0.0.1:{child_port}/admin/status", headers={"X-Admin-Key": ADMIN_KEY}, timeout=10)
-    assert res.status_code == 404
+    base = f"http://127.0.0.1:{child_port}"
+    assert requests.get(f"{base}/health", timeout=10).status_code == 200  # it is the model process
+    for headers in ({"X-Admin-Key": ADMIN_KEY}, {"Authorization": f"Bearer {ADMIN_KEY}"}, {"X-Api-Key": ADMIN_KEY}):
+        res = requests.get(f"{base}/admin/status", headers=headers, timeout=10)
+        assert res.status_code == 401
+        assert res.json()["error"]["type"] == "authentication_error"
 
 
 @pytest.mark.parametrize("method,path,data", PROTECTED_ROUTES)

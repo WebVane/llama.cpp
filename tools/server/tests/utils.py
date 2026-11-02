@@ -776,3 +776,10 @@ def download_file(url: str, output_file_path: str | None = None) -> str:
 
 def is_slow_test_allowed():
     return os.environ.get("SLOW_TESTS") == "1" or os.environ.get("SLOW_TESTS") == "ON"
+
+
+def provision_version() -> str:
+    """The version GET /health reports: the first line of provision-version.txt at the repo root."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "provision-version.txt")
+    with open(path, encoding="utf-8-sig") as f:
+        return f.readline().strip()

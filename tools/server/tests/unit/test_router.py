@@ -24,6 +24,16 @@ def test_router_props():
     assert res.body["build_info"].startswith("b")
 
 
+def test_router_health():
+    global server
+    server.no_models_autoload = True
+    server.start()
+    res = server.make_request("GET", "/health")
+    assert res.status_code == 200
+    assert res.body["status"] == "ok"
+    assert res.body["version"] == provision_version()
+
+
 @pytest.mark.parametrize(
     "model,success",
     [
@@ -104,6 +114,14 @@ def _load_model_and_wait(
     assert isinstance(load_res.body, dict)
     assert load_res.body.get("success") is True
     _wait_for_model_status(model_id, {"loaded"}, timeout=timeout, headers=headers)
+
+
+def _model_process_port(model_id: str, headers: dict | None = None) -> str:
+    # the port of the model process, from its command line in status.args
+    res = server.make_request("GET", "/models", headers=headers)
+    assert res.status_code == 200
+    args = next(m for m in res.body["data"] if m["id"] == model_id)["status"]["args"]
+    return args[args.index("--port") + 1]
 
 
 def test_router_unload_model():
@@ -385,6 +403,69 @@ def test_router_api_key_required():
     )
     assert authed.status_code == 200
     assert "error" not in authed.body
+
+
+@pytest.mark.parametrize("env_name", ["LLAMA_API_KEY", "PROVISION_API_KEY", "LLAMA_ARG_API_KEY_FILE"])
+def test_router_api_key_env_stays_with_router(monkeypatch, tmp_path, env_name: str):
+    # a key set through the environment stays with the router: a model process neither gets it in its
+    # environment nor accepts it, only its own token from the router
+    global server
+    for name in ("LLAMA_API_KEY", "PROVISION_API_KEY", "LLAMA_ARG_API_KEY_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    if env_name == "LLAMA_ARG_API_KEY_FILE":
+        key_file = tmp_path / "keys.txt"
+        key_file.write_text("sk-router-env\n")
+        monkeypatch.setenv(env_name, str(key_file))
+    else:
+        monkeypatch.setenv(env_name, "sk-router-env")
+    server.start()
+
+    model_id = "ggml-org/tinygemma3-GGUF:Q8_0"
+    auth_headers = {"Authorization": "Bearer sk-router-env"}
+    assert server.make_request("GET", "/models").status_code == 401
+    _load_model_and_wait(model_id, headers=auth_headers)
+
+    port = _model_process_port(model_id, auth_headers)
+    child = requests.get(f"http://127.0.0.1:{port}/props", headers=auth_headers, timeout=DEFAULT_REQUEST_TIMEOUT)
+    assert child.status_code == 401
+    res = server.make_request("POST", "/v1/chat/completions", headers=auth_headers, data={
+        "model": model_id,
+        "messages": [{"role": "user", "content": "hello"}],
+        "max_tokens": 4,
+    })
+    assert res.status_code == 200
+
+    # nor do the MCP servers and tools a model process starts see the key: checked where psutil is installed
+    try:
+        import psutil  # optional
+    except ImportError:
+        return
+    assert server.process is not None
+    router = psutil.Process(server.process.pid)
+    children = [p for p in router.children() if p.name() == router.name()]
+    assert children
+    for child_process in children:
+        child_env = child_process.environ()
+        assert not {"PROVISION_API_KEY", "LLAMA_API_KEY", "LLAMA_ARG_API_KEY_FILE"} & {k.upper() for k in child_env}
+        assert "sk-router-env" not in child_env.values()
+
+
+def test_router_model_process_needs_router_token():
+    # a model process accepts only the router token: requests straight to its port on 127.0.0.1 get 401,
+    # so they cannot get past the router (its API key, its license count)
+    global server
+    server.start()
+    model_id = "ggml-org/tinygemma3-GGUF:Q8_0"
+    _load_model_and_wait(model_id)
+    port = _model_process_port(model_id)
+    assert requests.get(f"http://127.0.0.1:{port}/props", timeout=DEFAULT_REQUEST_TIMEOUT).status_code == 401
+    assert requests.get(f"http://127.0.0.1:{port}/health", timeout=DEFAULT_REQUEST_TIMEOUT).status_code == 200
+    res = server.make_request("POST", "/v1/chat/completions", data={
+        "model": model_id,
+        "messages": [{"role": "user", "content": "hello"}],
+        "max_tokens": 4,
+    })
+    assert res.status_code == 200
 
 
 def test_router_reload_models():

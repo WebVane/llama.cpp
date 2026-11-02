@@ -35,6 +35,31 @@ target_include_directories(${TARGET} PRIVATE ../mtmd)
 target_include_directories(${TARGET} PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(${TARGET} PUBLIC llama-common mtmd ${CMAKE_THREAD_LIBS_INIT})
 
+# Provision LLM Engine version, reported by GET /health: the first line of provision-version.txt
+# at the repo root, which the Windows installer (windows-installer/llama-dual.iss) reads as well
+set(PROVISION_VERSION_FILE "${PROJECT_SOURCE_DIR}/provision-version.txt")
+file(STRINGS "${PROVISION_VERSION_FILE}" PROVISION_VERSION LIMIT_COUNT 1)
+string(STRIP "${PROVISION_VERSION}" PROVISION_VERSION)
+if (PROVISION_VERSION STREQUAL "")
+    message(FATAL_ERROR "${PROVISION_VERSION_FILE}: no version on its first line")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROVISION_VERSION_FILE}")
+target_compile_definitions(${TARGET} PRIVATE "PROVISION_VERSION=\"${PROVISION_VERSION}\"")
+
+# Swagger (/swagger, /openapi.json) shows info.version of the OpenAPI spec: it must be the same version
+set(PROVISION_OPENAPI_FILE "${PROJECT_SOURCE_DIR}/tools/ui/static/openapi.json")
+if (EXISTS "${PROVISION_OPENAPI_FILE}" AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
+    file(READ "${PROVISION_OPENAPI_FILE}" PROVISION_OPENAPI)
+    string(JSON PROVISION_OPENAPI_VERSION ERROR_VARIABLE PROVISION_OPENAPI_ERROR GET "${PROVISION_OPENAPI}" info version)
+    if (PROVISION_OPENAPI_ERROR)
+        message(FATAL_ERROR "${PROVISION_OPENAPI_FILE}: ${PROVISION_OPENAPI_ERROR}")
+    endif()
+    if (NOT PROVISION_OPENAPI_VERSION STREQUAL PROVISION_VERSION)
+        message(FATAL_ERROR "${PROVISION_OPENAPI_FILE}: info.version is ${PROVISION_OPENAPI_VERSION}, "
+                            "set it to ${PROVISION_VERSION} as in ${PROVISION_VERSION_FILE}")
+    endif()
+endif()
+
 # llama-server-impl: server logic, reusable by app
 
 set(TARGET llama-server-impl)

@@ -101,7 +101,7 @@ files and the deletion of files of the models directory (new `/admin` routes). T
 not stop a user of the API from loading, unloading or downloading models, or from
 deleting downloaded ones (`DELETE /models` deletes only models of the model cache, as
 before). If that matters in your environment, restrict who can reach the API at all
-(network, or the server's `--api-key` / `LLAMA_API_KEY`, which then applies to `/admin`
+(network, or the server's `--api-key` / `PROVISION_API_KEY` (or `LLAMA_API_KEY`), which then applies to `/admin`
 as well). The activity log cannot say who used these routes either; it records only some
 of their effects, as "public API (unknown)" ([18.4](#184-what-cannot-be-recorded)).
 
@@ -2885,10 +2885,12 @@ the important ones:
 | `PROVISION_ADMIN` | `1` | the admin layer |
 | `PROVISION_ADMIN_ALLOW_FROM`, `PROVISION_ADMIN_TRUSTED_PROXIES` | commented out (off) | the server's own `/admin` allow-list, for a host without nginx ([4.3](#43-built-in-address-allow-list-hosts-without-nginx)) |
 | `PROVISION_ADMIN_*` | | as in [3.1](#31-server-environment-variables) |
+| `PROVISION_API_KEY` | commented out (API open) | API key for every route of the server's port, `/admin` included; `/health`, `/license/status` and the web UI files stay open. `LLAMA_API_KEY` works too, `PROVISION_API_KEY` wins when both are set. Only the router checks it; each model process accepts only its own random token, made when the router starts it, so their ports on `127.0.0.1` cannot be used past the router |
 
 The `PROVISION_LLM_*` names exist only for the unit's command line. Every other
 variable in the file also reaches the model processes, which inherit the router's
-environment (the `PROVISION_ADMIN_*` variables excepted).
+environment (the `PROVISION_ADMIN_*` variables and the API key, `PROVISION_API_KEY` /
+`LLAMA_API_KEY`, excepted).
 
 ### 13.5 nginx
 

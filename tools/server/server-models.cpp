@@ -760,6 +760,26 @@ static json cached_sidecars(const std::string & hf_repo) {
     return common_download_plan_sidecars(common_download_get_hf_plan(model, opts));
 }
 
+// provision: the token of a model process (server_model_meta::token), 32 random bytes as hex. A new one for
+// every spawn: a token caught from a process that stops or crashes opens nothing. Read from the OS generator:
+// libstdc++'s default std::random_device takes the CPU's RDSEED/RDRAND as is, which some CPUs get wrong
+static std::string child_token_new() {
+#if defined(_WIN32)
+    std::random_device rd; // rand_s
+#else
+    std::random_device rd("/dev/urandom");
+#endif
+    static const char hex[] = "0123456789abcdef";
+    std::string token;
+    for (int i = 0; i < 8; i++) {
+        uint32_t v = rd();
+        for (int j = 0; j < 8; j++, v >>= 4) {
+            token += hex[v & 0xf];
+        }
+    }
+    return token;
+}
+
 // replace any inherited value of `key` in a child environment
 static void set_child_env(std::vector<std::string> & env, const std::string & key, const std::string & value) {
     env.erase(std::remove_if(env.begin(), env.end(), [&](const std::string & e) {
@@ -1540,6 +1560,7 @@ void server_models::load(const std::string & name, const load_options & opts) {
     instance_t inst;
     inst.meta             = meta;
     inst.meta.port        = common_http_get_free_port();
+    inst.meta.token       = child_token_new(); // provision
     inst.meta.status      = SERVER_MODEL_STATUS_LOADING;
     inst.meta.loaded_info = json{};
     inst.meta.last_used   = ggml_time_ms();
@@ -1557,6 +1578,7 @@ void server_models::load(const std::string & name, const load_options & opts) {
         std::vector<std::string> child_args = inst.meta.args; // copy
         std::vector<std::string> child_env  = base_env; // copy
         child_env.push_back("LLAMA_SERVER_ROUTER_PORT=" + std::to_string(base_params.port));
+        set_child_env(child_env, "PROVISION_ROUTER_TOKEN", inst.meta.token); // provision: see child_headers
 
         if (opts.mode == SERVER_CHILD_MODE_DOWNLOAD) {
             inst.meta.status = SERVER_MODEL_STATUS_DOWNLOADING;
@@ -2029,7 +2051,7 @@ server_http_res_ptr server_models::proxy_request(const server_http_req & req, co
             CHILD_ADDR,
             meta->port,
             proxy_path,
-            req.headers,
+            child_headers(req.headers, meta->token), // provision: the process token in place of the client's key
             req.body,
             req.files,
             // a detached request belongs to a replay session
@@ -2759,7 +2781,7 @@ void server_models_routes::init_routes() {
                 CHILD_ADDR,
                 owner->port,
                 child_path,
-                req.headers,
+                server_models::child_headers(req.headers, owner->token), // provision: the process token in place of the client's key
                 req.body,
                 req.files,
                 req.should_stop,
@@ -2791,22 +2813,28 @@ void server_models_routes::init_routes() {
 
         // group requested ids by the child port that owns them, drop ids that map to nothing
         std::unordered_map<int, json> per_child;
+        std::unordered_map<int, std::string> child_token; // provision: the token of the process on each port
         for (const auto & cid : requested) {
             auto owner = resolve_child_for_conv(models, cid);
             if (!owner.has_value()) {
                 continue;
             }
             per_child[owner->port].push_back(cid);
+            child_token[owner->port] = owner->token;
         }
 
         json aggregated = json::array();
         for (auto & [port, ids] : per_child) {
             json child_body = {{"conversation_ids", ids}};
             httplib::Client cli(CHILD_ADDR, port);
+            cli.set_default_headers({{"Authorization", "Bearer " + child_token[port]}}); // provision
             cli.set_connection_timeout(0, STREAM_LOOKUP_TIMEOUT_MS * 1000);
             cli.set_read_timeout(0, STREAM_LOOKUP_TIMEOUT_MS * 1000);
             cli.set_write_timeout(0, STREAM_LOOKUP_TIMEOUT_MS * 1000);
             auto resp = cli.Post("/v1/streams/lookup", child_body.dump(), "application/json");
+            if (resp && (resp->status == 401 || resp->status == 403)) {
+                SRV_WRN("the model process on port %d refused the router's stream lookup (%d)\n", port, resp->status);
+            }
             if (!resp || resp->status != 200) {
                 continue;
             }
@@ -2841,11 +2869,15 @@ void server_models_routes::init_routes() {
         auto owner = resolve_child_for_conv(models, conv_id);
         if (owner.has_value()) {
             httplib::Client cli(CHILD_ADDR, owner->port);
+            cli.set_default_headers({{"Authorization", "Bearer " + owner->token}}); // provision
             cli.set_connection_timeout(0, STREAM_LOOKUP_TIMEOUT_MS * 1000);
             cli.set_read_timeout(0, STREAM_LOOKUP_TIMEOUT_MS * 1000);
             cli.set_write_timeout(0, STREAM_LOOKUP_TIMEOUT_MS * 1000);
             auto resp = cli.Delete(child_path.c_str());
-            (void) resp; // the child logs its own miss when the session is unknown there
+            // the child logs its own miss when the session is unknown there
+            if (resp && (resp->status == 401 || resp->status == 403)) {
+                SRV_WRN("the model process on port %d refused the router's stream stop (%d)\n", owner->port, resp->status);
+            }
         } else if (auto tracked = models.conv_models.lookup(conv_id); tracked.has_value()) {
             // the entry exists but its model is still loading: the forget below erases it,
             // which cancels the request parked in proxy_post before the generation starts
@@ -2873,6 +2905,18 @@ static std::string to_lower_copy(const std::string & value) {
     std::string lowered(value.size(), '\0');
     std::transform(value.begin(), value.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
     return lowered;
+}
+
+std::map<std::string, std::string> server_models::child_headers(const std::map<std::string, std::string> & headers, const std::string & token) {
+    std::map<std::string, std::string> out;
+    for (const auto & [key, value] : headers) {
+        const std::string lowered = to_lower_copy(key);
+        if (lowered != "authorization" && lowered != "x-api-key") {
+            out.emplace(key, value);
+        }
+    }
+    out["Authorization"] = "Bearer " + token;
+    return out;
 }
 
 static bool should_strip_proxy_header(const std::string & header_name) {

@@ -215,7 +215,19 @@ bool server_http_context::init_listener(const common_params & params) {
     // set timeouts and change hostname and port
     srv->set_read_timeout (params.timeout_read);
     srv->set_write_timeout(params.timeout_write);
-    srv->set_socket_options([reuse_port = params.reuse_port](const socket_t sock) {
+    srv->set_socket_options([reuse_port = params.reuse_port,
+                             router_child = std::getenv("LLAMA_SERVER_ROUTER_PORT") != nullptr](const socket_t sock) {
+#ifdef _WIN32
+        // provision: a model process of the router takes its port exclusively. With SO_REUSEADDR, Windows lets
+        // a socket of another account bind the same address and receive some of the router's requests, with
+        // the token of this process in them
+        if (router_child) {
+            httplib::set_socket_opt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
+            return;
+        }
+#else
+        (void) router_child;
+#endif
         httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
         if (reuse_port) {
 #ifdef SO_REUSEPORT

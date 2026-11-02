@@ -484,8 +484,8 @@ This endpoint is public (no API key check). `/v1/health` also works.
   - Body: `{"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}}`
   - Explanation: the model is still being loaded.
 - HTTP status code 200
-  - Body: `{"status": "ok" }`
-  - Explanation: the model is successfully loaded and the server is ready.
+  - Body: `{"status": "ok", "version": "0.9.3"}`
+  - Explanation: the model is successfully loaded and the server is ready. `version` is the Provision LLM Engine version, the first line of `provision-version.txt` at the repo root.
 
 ### POST `/completion`: Given a `prompt`, it returns the predicted completion.
 

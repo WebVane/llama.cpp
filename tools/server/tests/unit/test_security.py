@@ -243,3 +243,42 @@ def test_local_media_file(media_path, image_url, success,):
         assert res.status_code == 200
     else:
         assert res.status_code == 400
+
+@pytest.mark.parametrize("provision_key,llama_key,accepted,refused", [
+    ("sk-provision-key", None,           "sk-provision-key", "sk-other-key"),
+    (None,               "sk-llama-key", "sk-llama-key",     "sk-other-key"),
+    ("sk-provision-key", "sk-llama-key", "sk-provision-key", "sk-llama-key"),
+    ("",                 "sk-llama-key", "sk-llama-key",     "sk-other-key"),
+])
+def test_api_key_from_env(monkeypatch, provision_key, llama_key, accepted, refused):
+    # PROVISION_API_KEY is the product's name for LLAMA_API_KEY and wins when both are set
+    global server
+    server.api_key = None
+    for name, value in (("PROVISION_API_KEY", provision_key), ("LLAMA_API_KEY", llama_key)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    server.start()
+    res = server.make_request("GET", "/v1/models")
+    assert res.status_code == 401
+    res = server.make_request("GET", "/v1/models", headers={"Authorization": f"Bearer {refused}"})
+    assert res.status_code == 401
+    res = server.make_request("GET", "/v1/models", headers={"Authorization": f"Bearer {accepted}"})
+    assert res.status_code == 200
+
+
+@pytest.mark.parametrize("env", [
+    {"PROVISION_API_KEY": '""', "LLAMA_API_KEY": "sk-llama-key"},
+    {"LLAMA_API_KEY": ","},
+])
+def test_api_key_env_without_key_refuses_to_start(monkeypatch, env):
+    # a key variable that gives no key (here "" with the quotes kept, or ",") must not leave the API open
+    global server
+    server.api_key = None
+    for name in ("PROVISION_API_KEY", "LLAMA_API_KEY", "LLAMA_ARG_API_KEY_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(RuntimeError, match="died"):
+        server.start()

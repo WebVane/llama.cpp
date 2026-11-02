@@ -21,7 +21,17 @@
 #define MyAppName        "Provision LLM Engine"
 #define OutBaseName      "ProvisionLLMEngine-Setup"
 #define MyAppDirName     "Provision LLM Engine"
-#define MyAppVersion     "0.9.3"
+; The version is the first line of provision-version.txt at the repo root,
+; which provision-server reports in GET /health too: change it there only.
+#define VersionFile      FileOpen(AddBackslash(SourcePath) + "..\provision-version.txt")
+#if !VersionFile
+  #error ..\provision-version.txt not found
+#endif
+#define MyAppVersion     Trim(FileRead(VersionFile))
+#expr FileClose(VersionFile)
+#if MyAppVersion == ""
+  #error provision-version.txt: no version on its first line
+#endif
 #define MyAppPublisher   "Provision"
 #define MyAppExeName     "ProvisionLLM_launcher.bat"
 

@@ -17,6 +17,8 @@ def test_server_start_simple():
     server.start()
     res = server.make_request("GET", "/health")
     assert res.status_code == 200
+    assert res.body["status"] == "ok"
+    assert res.body["version"] == provision_version()
 
 
 def test_server_multiple_addresses(monkeypatch):

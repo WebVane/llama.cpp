@@ -463,6 +463,36 @@ static inline server_http_context::handler_t license_gate(server_http_context::h
 }
 #endif
 
+// Provision LLM Engine: PROVISION_API_KEY is the product's name for LLAMA_API_KEY, the environment variable
+// of --api-key, and wins when both are set
+static void provision_api_key_env_alias() {
+    const std::string value = common_get_env("PROVISION_API_KEY");
+    if (value.empty()) {
+        return;
+    }
+    const std::string llama_value = common_get_env("LLAMA_API_KEY");
+    if (!llama_value.empty() && llama_value != value) {
+        LOG_WRN("%s", "PROVISION_API_KEY and LLAMA_API_KEY are both set, using PROVISION_API_KEY\n");
+    }
+    common_set_env("LLAMA_API_KEY", value);
+}
+
+static void provision_env_remove(const char * name) {
+    common_set_env(name, "");               // an empty value removes the variable: what getenv() reads
+#if defined(_WIN32)
+    SetEnvironmentVariableA(name, nullptr); // the process block, what GetEnvironmentStringsW() returns
+#endif
+}
+
+// Remove the API key variables from the environment once the arguments are parsed. Only the router checks the
+// key (each of its model processes accepts only its own token, see server_models::child_headers), and no child
+// process (model processes, MCP servers, tools) may see it.
+static void provision_api_key_env_scrub() {
+    for (const char * name : { "PROVISION_API_KEY", "LLAMA_API_KEY", "LLAMA_ARG_API_KEY_FILE" }) {
+        provision_env_remove(name);
+    }
+}
+
 int llama_server(int argc, char ** argv) {
     // provision-admin: helper modes (device inventory, fit check) print their result on stdout,
     // so they run before server_child can reserve stdout for the router commands
@@ -486,8 +516,31 @@ int llama_server(int argc, char ** argv) {
     // touch it. lifecycle is symmetric, stop_gc() runs in clean_up() before backend free
     server_stream_session_manager_start();
 
+    // read before the alias and the scrub change them
+    const bool api_key_env_set = !common_get_env("PROVISION_API_KEY").empty() || !common_get_env("LLAMA_API_KEY").empty() ||
+                                 !common_get_env("LLAMA_ARG_API_KEY_FILE").empty();
+    provision_api_key_env_alias();
     if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_SERVER)) {
         return 1;
+    }
+    provision_api_key_env_scrub(); // the keys are in params now
+    if (api_key_env_set && params.api_keys.empty()) {
+        // a value that holds no key (an empty file, "," or "" with the quotes kept) must not leave the API open
+        LOG_ERR("%s", "PROVISION_API_KEY / LLAMA_API_KEY / LLAMA_ARG_API_KEY_FILE is set but gives no API key, not starting with the API open\n");
+        return 1;
+    }
+    if (child.is_child()) {
+        // a model process of the router accepts only its token from the router (server_model_meta::token), never
+        // the clients' API key, which the router checks itself; that key can still arrive here through the
+        // llama.cpp config file, which the model processes read as well
+        const std::string token = common_get_env("PROVISION_ROUTER_TOKEN");
+        provision_env_remove("PROVISION_ROUTER_TOKEN"); // not for the children of this process
+        if (token.empty()) {
+            // every spawn of the router passes one: a process without it must not run open (and unmetered)
+            LOG_ERR("%s", "LLAMA_SERVER_ROUTER_PORT is set but PROVISION_ROUTER_TOKEN is not: not started by this router version, not starting\n");
+            return 1;
+        }
+        params.api_keys.assign(1, token);
     }
 
     SRV_INF("%s", "initializing ...\n");

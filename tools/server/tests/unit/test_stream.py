@@ -21,8 +21,9 @@ def create_server():
     server = ServerPreset.router()
 
 
-def test_stream_resume_and_stop_with_slashed_model_name():
+def test_stream_resume_and_stop_with_slashed_model_name(tmp_path):
     global server
+    server.log_path = str(tmp_path / "router.log")
     server.start()
 
     content = ""
@@ -41,9 +42,27 @@ def test_stream_resume_and_stop_with_slashed_model_name():
     assert res.status_code == 200
     assert "data: " in str(res.body)
 
+    # the router asks the owning child for the session (with the router token)
+    res = server.make_request("POST", "/v1/streams/lookup", data={"conversation_ids": [STREAM_ID]})
+    assert res.status_code == 200
+    assert len(res.body) > 0
+
     # the explicit stop reaches the owning child and evicts the session
     res = server.make_request("DELETE", f"/v1/stream?{QS}")
     assert res.status_code == 204
+    # and the child took both requests of the router: the router logs a refusal (a token missing on them).
+    # The log is written by a queue; a second stop, of a conversation the router no longer knows, logs a
+    # line after that refusal, so once it is in the file the refusal would be too
+    res = server.make_request("DELETE", f"/v1/stream?{QS}")
+    assert res.status_code == 204
+    text = ""
+    deadline = time.time() + 10
+    while "router stop for unknown conv_id" not in text and time.time() < deadline:
+        time.sleep(0.1)
+        with open(server.log_path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    assert "router stop for unknown conv_id" in text
+    assert "refused the router's" not in text
     res = server.make_request("GET", f"/v1/stream?{QS}&from=0")
     assert res.status_code == 404
 
