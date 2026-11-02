@@ -38,6 +38,10 @@ target_link_libraries(${TARGET} PUBLIC llama-common mtmd ${CMAKE_THREAD_LIBS_INI
 # Provision LLM Engine version, reported by GET /health: the first line of provision-version.txt
 # at the repo root, which the Windows installer (windows-installer/llama-dual.iss) reads as well
 set(PROVISION_VERSION_FILE "${PROJECT_SOURCE_DIR}/provision-version.txt")
+if (NOT EXISTS "${PROVISION_VERSION_FILE}")
+    message(FATAL_ERROR "${PROVISION_VERSION_FILE} is missing: it holds the product version (one line, e.g. 0.9.3). "
+                        "Is it committed (git add provision-version.txt)?")
+endif()
 file(STRINGS "${PROVISION_VERSION_FILE}" PROVISION_VERSION LIMIT_COUNT 1)
 string(STRIP "${PROVISION_VERSION}" PROVISION_VERSION)
 if (PROVISION_VERSION STREQUAL "")
