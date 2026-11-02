@@ -3,7 +3,7 @@
   "info": {
     "title": "Provision LLM Engine API",
     "version": "0.9.3",
-    "description": "OpenAI-compatible + native endpoints exposed by the Provision LLM Engine (provision-server). Served by the server itself, so \"Try it out\" runs same-origin (no CORS setup needed). In router mode, send a known model id in the `model` field (e.g. `qwen2.5-chat`, `gte-qwen2-embed`).\n\n**Licensed builds** (image `:release`): endpoints tagged _counted_ are metered by the license subsystem. A request is charged one unit per result it produces (a `prompt` / `input` / `documents` array or `n` > 1 counts per element) and only when a 2xx result is delivered; errors and requests the client abandons are not charged. The trial allows 1000 requests per install (`PROVISION_LICENSE_TRIAL_LIMIT` can only lower it); after that, with no / an expired license, while the request counter cannot be saved (`counter_io_error`: the license state directory is full or read-only) or while the system clock is behind the last recorded request (`clock_rollback`), counted endpoints return HTTP 403 with an `error.license` block and `X-License-Mode` / `X-License-Used` / `X-License-Limit` headers until the product is activated via `POST /license/activate` (for the last two: until the cause is fixed). Endpoints tagged _exempt_ (health, metadata, tokenize, models, slots, `/license/*`) never consume the budget. Unlicensed builds (`:dev`) have no counter and answer 404 on `/license/*`.\n\nMany routes have aliases (legacy / non-`v1` forms); the canonical path is documented and its aliases are listed in the route description.\n\n**Admin API** (`/admin/*`, tag _Admin_): present only when the server runs in router mode with `PROVISION_ADMIN=1` (otherwise these paths answer 404). Access to `/admin` can be limited by client address in two places, checked before the admin key: the nginx front door (the Docker deployment and the host nginx site of `deploy/linux/` forward `/admin` and `/cors-proxy` only for allow-listed client addresses and answer 403 to everyone else; such a request never reaches the server), and the server's own allow-list for hosts without nginx: `PROVISION_ADMIN_ALLOW_FROM` (IPv4 / IPv6 addresses and CIDR ranges; unset or empty = off, the default), with `PROVISION_ADMIN_TRUSTED_PROXIES` naming the reverse proxies whose `X-Forwarded-For` the server believes (otherwise the TCP peer counts). When on, it applies to every `/admin` route, the status probe included, and answers 403 `admin_forbidden` to any other address; an entry it cannot read refuses every `/admin` request (fail closed) until the value is fixed and the server restarted. It covers only `/admin`, not `/cors-proxy`. Every endpoint except the `GET /admin/status` probe also needs the admin key in the `X-Admin-Key` header (use **Authorize**). Loading, unloading, downloading and deleting downloaded models keep using the public model routes (`/models`, `/models/load`, `/models/unload`); the settings, the upload of GGUF files (`/admin/models/upload*`) and the deletion of models of the models directory (`/admin/models/delete`) are protected by the admin key. Changes made through `/admin`, refused admin requests, actions of the server itself and some effects of the public model routes are recorded in an activity log (`GET /admin/audit`). Admin endpoints never consume the license budget."
+    "description": "OpenAI-compatible + native endpoints exposed by the Provision LLM Engine (provision-server). Served by the server itself, so \"Try it out\" runs same-origin (no CORS setup needed). In router mode, send a known model id in the `model` field (e.g. `qwen2.5-chat`, `gte-qwen2-embed`).\n\n**Licensing.** The server has a licensing system, and a request limit is set: endpoints tagged _counted_ are metered. Until the product is activated (`POST /license/activate`) it runs in trial mode with a limited number of requests; an activated license can have a request quota of its own, per 30-day window. The limit in force and the requests used are reported by `GET /license/status` (`limit`, `used`); the numbers in the examples are illustrative. A request is charged one unit per result it produces (a `prompt` / `input` / `documents` array or `n` > 1 counts per element) and only when a 2xx result is delivered; errors and requests the client abandons are not charged. Counted endpoints answer HTTP 403 with an `error.license` block and the `X-License-Mode` / `X-License-Used` / `X-License-Limit` headers: when the limit is used up (the trial limit until the product is activated, a license quota until its 30-day window resets), when there is no license or it has expired (until activation), and while the request counter cannot be saved (`counter_io_error`: the license state directory is full or read-only) or the system clock is behind the last recorded request (`clock_rollback`), until the cause is fixed. Endpoints tagged _exempt_ (health, metadata, tokenize, models, slots, `/license/*`) never consume the budget.\n\nMany routes have aliases (legacy / non-`v1` forms); the canonical path is documented and its aliases are listed in the route description.\n\n**Admin API** (`/admin/*`, tag _Admin_): present only when the server runs in router mode with `PROVISION_ADMIN=1` (otherwise these paths answer 404). Access to `/admin` can be limited by client address in two places, checked before the admin key: the nginx front door (the Docker deployment and the host nginx site of `deploy/linux/` forward `/admin` and `/cors-proxy` only for allow-listed client addresses and answer 403 to everyone else; such a request never reaches the server), and the server's own allow-list for hosts without nginx: `PROVISION_ADMIN_ALLOW_FROM` (IPv4 / IPv6 addresses and CIDR ranges; unset or empty = off, the default), with `PROVISION_ADMIN_TRUSTED_PROXIES` naming the reverse proxies whose `X-Forwarded-For` the server believes (otherwise the TCP peer counts). When on, it applies to every `/admin` route, the status probe included, and answers 403 `admin_forbidden` to any other address; an entry it cannot read refuses every `/admin` request (fail closed) until the value is fixed and the server restarted. It covers only `/admin`, not `/cors-proxy`. Every endpoint except the `GET /admin/status` probe also needs the admin key in the `X-Admin-Key` header (use **Authorize**). Loading, unloading, downloading and deleting downloaded models keep using the public model routes (`/models`, `/models/load`, `/models/unload`); the settings, the upload of GGUF files (`/admin/models/upload*`) and the deletion of models of the models directory (`/admin/models/delete`) are protected by the admin key. Changes made through `/admin`, refused admin requests, actions of the server itself and some effects of the public model routes are recorded in an activity log (`GET /admin/audit`). Admin endpoints never consume the license budget."
   },
   "servers": [
     { "url": "/", "description": "This server" }
@@ -12,7 +12,7 @@
     { "name": "OpenAI", "description": "OpenAI-compatible routes" },
     { "name": "Anthropic", "description": "Anthropic Messages-compatible routes" },
     { "name": "Server", "description": "Native provision-server / router routes" },
-    { "name": "License", "description": "License status and online activation (licensed builds only, image `:release`)" },
+    { "name": "License", "description": "License status and online activation" },
     { "name": "Admin", "description": "Admin API: runtime settings, per-model settings with a fit check, GPU memory, model output tails, diagnostics, storage, download pre-flight, resumable GGUF upload, deletion of models of the models directory and the activity log of admin actions (router mode with `PROVISION_ADMIN=1` only; behind the nginx allow-list in the Docker and host deployments, or the server's own address allow-list `PROVISION_ADMIN_ALLOW_FROM` on a host without nginx)" }
   ],
   "paths": {
@@ -1983,7 +1983,7 @@
           "License"
         ],
         "summary": "License status (exempt)",
-        "description": "Read-only snapshot of the license: mode, validity, request budget, expiry. Public endpoint (no API key), never consumes the budget; the web UI polls it. Deliberately contains nothing that identifies the machine or the signing key. Licensed builds only (unlicensed `:dev` answers 404).",
+        "description": "Read-only snapshot of the license: mode, validity, request limit and requests used, expiry. Public endpoint (no API key), never consumes the budget; the web UI polls it. Deliberately contains nothing that identifies the machine or the signing key.",
         "responses": {
           "200": {
             "description": "Current license state",
@@ -2039,9 +2039,6 @@
                 }
               }
             }
-          },
-          "404": {
-            "description": "Build without the license subsystem"
           }
         }
       }
@@ -2050,7 +2047,7 @@
       "post": {
         "tags": ["License"],
         "summary": "Activate the product online (exempt)",
-        "description": "Sends the activation code together with this machine's fingerprint to the License Server, stores the signed `.lic` it returns and switches to a licensed mode without a restart. Idempotent: the same code on the same machine returns the same licence and keeps its request tally. Concurrent calls are serialised. Subject to `--api-key` when one is set. Never consumes the budget. Licensed builds only.",
+        "description": "Sends the activation code together with this machine's fingerprint to the License Server, stores the signed `.lic` it returns and switches to a licensed mode without a restart. Idempotent: the same code on the same machine returns the same licence and keeps its request tally. Concurrent calls are serialised. Subject to `--api-key` when one is set. Never consumes the budget.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2074,7 +2071,6 @@
             "description": "`activationCode` missing or not printable ASCII of at most 256 characters",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           },
-          "404": { "description": "Build without the license subsystem" },
           "502": {
             "description": "Activation refused or the License Server was not reachable (invalid code, no free server slot, licence for another product, network error). The current license state is unchanged; the reason is in `detail` / `message`.",
             "content": {
@@ -4269,7 +4265,7 @@
     },
     "responses": {
       "TrialLimitReached": {
-        "description": "Refused by the license gate (licensed builds only): the trial budget or the licence's request limit is used up, a batch does not fit into what is left, there is no valid / an expired license, the request counter could not be saved (`counter_io_error`: the license state directory is full or not writable; refused until it can be written again), or the system clock is behind the last recorded request (`clock_rollback`; refused until the clock catches up). `error.license.reason` names the cause (see `LicenseStatus.reason`). Nothing is charged for a refused request.",
+        "description": "Refused by the license gate: the trial limit or the license's request quota is used up, a batch does not fit into what is left, there is no valid / an expired license, the request counter could not be saved (`counter_io_error`: the license state directory is full or not writable; refused until it can be written again), or the system clock is behind the last recorded request (`clock_rollback`; refused until the clock catches up). `error.license.reason` names the cause (see `LicenseStatus.reason`). Nothing is charged for a refused request.",
         "headers": {
           "X-License-Mode": {
             "schema": {
@@ -4491,7 +4487,7 @@
           },
           "limit": {
             "type": "integer",
-            "description": "Request limit (trial: 1000 unless `PROVISION_LICENSE_TRIAL_LIMIT` lowers it); -1 = licence without a request quota, 0 = no license loaded"
+            "description": "Request limit in force: in trial mode the trial limit, with a license its request quota per 30-day window; -1 = license without a request quota, 0 = no license loaded"
           },
           "reason": {
             "type": "string",
@@ -4595,7 +4591,7 @@
               "ephemeral": { "type": "array", "items": { "type": "string", "enum": ["cache", "models_dir"] }, "description": "The directories that are not kept, empty when all are; with any entry `warnings` carries `models_storage_ephemeral`" }
             }
           },
-          "license_build": { "type": "boolean", "description": "Build with the license subsystem (image `:release`)" },
+          "license_build": { "type": "boolean", "description": "The server has the licensing system (`/license/*`)" },
           "ip_allowlist": { "type": "boolean", "description": "The server's own `/admin` address allow-list (`PROVISION_ADMIN_ALLOW_FROM`) is on; the details are in `GET /admin/diagnostics`, item `ip_allowlist`" }
         }
       },
