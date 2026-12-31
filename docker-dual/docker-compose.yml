@@ -24,7 +24,7 @@
 #
 # Image tags pushed by CI (one rolling tag each):
 #   :dev      — build_llama_dual, no license subsystem (default below)
-#   :release  — build_llama_dual_release, licensed trial: 1000 requests, then
+#   :release  — build_llama_dual_release, licensed trial: 100000 requests, then
 #               activation against the License Server (k3 key)
 # Pick the licensed one at the shell without editing this file:
 #   LLAMA_DUAL_IMAGE=nexus.scan-dev.com:6001/llama_dual:release \

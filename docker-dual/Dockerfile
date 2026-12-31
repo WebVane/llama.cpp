@@ -52,7 +52,7 @@ ARG CUDA_ARCH=default
 # secret (--secret id=license_keyring,src=keyring.json).  Without it the
 # image runs the trial but cannot verify any .lic.
 ARG TRIAL=0
-ARG TRIAL_LIMIT=1000
+ARG TRIAL_LIMIT=100000
 ARG LICENSE_PRODUCT=LLM
 ARG LICENSE_ACTIVATION_URL=https://license.scan-dev.com
 

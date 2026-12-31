@@ -118,7 +118,7 @@ option(LLAMA_SERVER_LICENSE "Build the license subsystem into provision-server a
 # serves LLAMA_SERVER_TRIAL_LIMIT inference requests per install, then locks
 # and asks for activation. Implies LLAMA_SERVER_LICENSE.
 option(LLAMA_SERVER_TRIAL "Trial fallback: N free requests per install before a license is required" OFF)
-set(LLAMA_SERVER_TRIAL_LIMIT 1000 CACHE STRING "Trial request limit")
+set(LLAMA_SERVER_TRIAL_LIMIT 100000 CACHE STRING "Trial request limit")
 # Product name a .lic must carry ("LLM" on the License Server) and the
 # server it is obtained from; both can still be overridden at runtime via
 # PROVISION_LICENSE_PRODUCT / PROVISION_LICENSE_ACTIVATION_URL.

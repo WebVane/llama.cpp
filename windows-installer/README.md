@@ -121,7 +121,7 @@ refuses with HTTP 403 until the product is activated with a code from the
 License Server:
 
 ```powershell
-.\build-payload.ps1 -Trial -LicenseKeyringJson .\keyring.json   # default: 1000 requests
+.\build-payload.ps1 -Trial -LicenseKeyringJson .\keyring.json   # default: 100000 requests
 .\build-payload.ps1 -Trial -TrialLimit 100 -LicenseKeyringJson .\keyring.json
 ```
 
@@ -197,8 +197,12 @@ comes from the driver).
 
 ### Models (none in the installer)
 
-Everything the server writes lives under `%ProgramData%\ProvisionLLM`, shared
-by every account and **kept on uninstall**:
+Everything the server writes lives under `%ProgramData%\ProvisionLLM` and is
+**kept on uninstall**. The installer gives every local account the right to
+change this folder (Users: modify), so requests and the license work under any
+account, also after a first start from a Setup run as administrator; an upgrade sets
+the right on an existing folder and its files too. Only `admin\` stays with
+one account:
 
 | path | what |
 |---|---|
@@ -206,8 +210,8 @@ by every account and **kept on uninstall**:
 | `models\` | files named by `models.ini` (`./models/<file>.gguf`) |
 | `models\hf\` | models downloaded in the admin panel (`LLAMA_CACHE`) |
 | `models\local\` | models uploaded in the admin panel or dropped in by hand (`--models-dir`) |
-| `admin\` | admin key (`admin.key`) and admin settings; readable by the account that runs the server and the Administrators only |
-| `*.lic`, `counter.dat`, ... | license state |
+| `admin\` | admin key (`admin.key`) and admin settings; usable by the account that started the server first and the Administrators only (the server gives the folder an access list of its own), so under another account the admin panel has no key |
+| `license.lic`, `counter.dat`, `counter.dat.ledger` | license state, one for the machine: every account shares the activation, the trial and the request counter |
 
 Three ways to add a model:
 

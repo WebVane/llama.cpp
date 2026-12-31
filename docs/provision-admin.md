@@ -248,7 +248,9 @@ rule in front of it, or set `PROVISION_ADMIN_ALLOW_FROM`.
 The state directory holds the admin key. A state directory that the server creates
 itself is restricted to the server's account: mode `0700` on Linux; on Windows an
 access list of its own (SYSTEM, Administrators and the account the server runs as)
-instead of the one inherited from `%ProgramData%`, which every local user can read. A
+instead of the inherited one: below `%ProgramData%` every local user can read it, and in
+`%ProgramData%\ProvisionLLM`, which the Windows installer opens to every account for the
+license state, also change it. A
 directory, `admin.key`, `admin-state.json` or `admin-models.json` that **already
 exists** is used with whatever permissions and owner it has; the server does not check
 them. On Windows therefore let the server create the state directory, or point

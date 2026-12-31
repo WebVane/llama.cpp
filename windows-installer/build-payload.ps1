@@ -61,7 +61,7 @@ param(
     [switch] $Trial,
 
     # Number of inference requests the trial allows before activation is required.
-    [int] $TrialLimit = 1000,
+    [int] $TrialLimit = 100000,
 
     # Trusted Ed25519 keyring JSON baked into the trial build so it can
     # verify the .lic the License Server issues.  Without it the trial

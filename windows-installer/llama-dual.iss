@@ -68,11 +68,22 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Dirs]
+; The license state (license.lic, counter.dat and its ledger) lives directly
+; in this folder.  The server replaces those files through a temp file and a
+; rename, which needs the right to delete the old file; with the access list
+; inherited from %ProgramData% only the account that created a file has it,
+; so under any other account (or after a first start from an elevated Setup,
+; which leaves the files to the Administrators) every counted request failed
+; with counter_io_error.  Users-modify on the folder is inherited by these
+; files, the existing ones too: Setup sets it on a folder that is already
+; there, so an upgrade repairs an older install.  admin\ keeps the protected
+; access list the server gives it (nothing is inherited from here), so the
+; admin key stays with the account that started the server first.
+Name: "{commonappdata}\ProvisionLLM"; Permissions: users-modify; Flags: uninsneveruninstall
 ; Model storage, shared by every account that runs the launcher and kept on
 ; uninstall (downloaded models can be many GB): models\ holds the files
 ; models.ini names, hf\ the admin panel downloads (LLAMA_CACHE), local\ the
-; uploads and dropped-in files (--models-dir).  The license state and the
-; admin state (admin\, which the server locks down itself) live next to it.
+; uploads and dropped-in files (--models-dir).
 Name: "{commonappdata}\ProvisionLLM\models"; Permissions: users-modify; Flags: uninsneveruninstall
 Name: "{commonappdata}\ProvisionLLM\models\hf"; Permissions: users-modify; Flags: uninsneveruninstall
 Name: "{commonappdata}\ProvisionLLM\models\local"; Permissions: users-modify; Flags: uninsneveruninstall

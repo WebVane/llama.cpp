@@ -1994,12 +1994,12 @@
                 },
                 "examples": {
                   "trial": {
-                    "summary": "Trial, 12 of 1000 used",
+                    "summary": "Trial, 12 of 100000 used",
                     "value": {
                       "mode": "trial",
                       "status": "valid",
                       "used": 12,
-                      "limit": 1000,
+                      "limit": 100000,
                       "reason": ""
                     }
                   },
@@ -2008,8 +2008,8 @@
                     "value": {
                       "mode": "trial",
                       "status": "none",
-                      "used": 1000,
-                      "limit": 1000,
+                      "used": 100000,
+                      "limit": 100000,
                       "reason": "request_limit_reached"
                     }
                   },
@@ -2032,7 +2032,7 @@
                       "mode": "trial",
                       "status": "none",
                       "used": 412,
-                      "limit": 1000,
+                      "limit": 100000,
                       "reason": "counter_io_error"
                     }
                   }
@@ -2076,7 +2076,7 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/LicenseActivateResponse" },
-                "example": { "mode": "trial", "status": "none", "used": 1000, "limit": 1000, "reason": "request_limit_reached", "activated": false, "detail": "activation failed (status=1; detail=...)", "message": "activation failed (status=1; detail=...)" }
+                "example": { "mode": "trial", "status": "none", "used": 100000, "limit": 100000, "reason": "request_limit_reached", "activated": false, "detail": "activation failed (status=1; detail=...)", "message": "activation failed (status=1; detail=...)" }
               }
             }
           }
@@ -4315,13 +4315,13 @@
                 "value": {
                   "error": {
                     "code": 403,
-                    "message": "Trial limit reached: this evaluation build allows 1000 inference requests and all of them are used. Activate a license to continue (Settings -> License in the web UI, or POST /license/activate).",
+                    "message": "Trial limit reached: this evaluation build allows 100000 inference requests and all of them are used. Activate a license to continue (Settings -> License in the web UI, or POST /license/activate).",
                     "type": "permission_error",
                     "license": {
                       "mode": "trial",
                       "reason": "request_limit_reached",
-                      "used": 1000,
-                      "limit": 1000
+                      "used": 100000,
+                      "limit": 100000
                     }
                   }
                 }
@@ -4337,7 +4337,7 @@
                       "mode": "trial",
                       "reason": "counter_io_error",
                       "used": 412,
-                      "limit": 1000
+                      "limit": 100000
                     }
                   }
                 }
